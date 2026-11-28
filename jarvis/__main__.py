@@ -25,7 +25,7 @@ from . import (
     macros, mcp_client, memextract, monitors, net, nomad, planner, pro_workspace, providers, recovery, secure,
     sentinel, setupwizard, skills, speech_engines, telemetry, undo, voice_profile, watchchecks, workflows,
 )
-from . import visual_events
+from . import visual_events, vision
 from .brain import Brain
 from .memory import Memory
 
@@ -43,6 +43,8 @@ class App:
         monitors.init_db(self.memory)
         macros.init_db(self.memory)
         self._workflow_cancelled = threading.Event()
+        self._vision_cancel = threading.Event()
+        self._vision_lock = threading.Lock()
         self._workflow_lock = threading.Lock()
         self._settings_lock = threading.Lock()
         self._turn_lock = threading.Lock()
@@ -454,6 +456,7 @@ class App:
             self._image_job.release()
 
     def stop(self):
+        self._vision_cancel.set()
         self.brain.cancelled.set()
         self._workflow_cancelled.set()
         with self._sensitive_lock:
@@ -847,6 +850,26 @@ class App:
                 raise ValueError("Choose plan, start or finish.")
         self.emit("toggles", self.state())
         return setupwizard.summary(self.cfg)
+
+    def vision_ocr_operation(self, data):
+        """OCR one explicitly captured frame, locally, with Stop cancellation."""
+        import uuid
+        if self.cfg.get("lockdown"):
+            raise ValueError("Lockdown blocks camera frame analysis.")
+        if not isinstance(data, dict) or data.get("action") != "ocr":
+            raise ValueError("Choose the local OCR action.")
+        if not self._vision_lock.acquire(blocking=False):
+            raise ValueError("One local frame analysis is already running.")
+        try:
+            self._vision_cancel.clear()
+            result = vision.ocr_frame(self.cfg, data.get("image_base64"), cancel=self._vision_cancel)
+            if result["text"] and not self._vision_cancel.is_set():
+                self.emit("visual_result", {"id": uuid.uuid4().hex, "kind": "observation",
+                                            "title": "Local OCR observation", "text": result["text"],
+                                            "provenance": "machine-observation"})
+            return result
+        finally:
+            self._vision_lock.release()
 
     def vitals_operation(self):
         snapshot = telemetry.snapshot()
