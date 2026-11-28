@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { cameraAuthorized } from '../api';
+import { api, cameraAuthorized } from '../api';
 
 // Browser media permissions are granted only after the user presses Start.
 export const LocalCamera: React.FC<{ locked: boolean }> = ({ locked }) => {
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream | null>(null);
   const requestId = useRef(0);
+  const analysisRunning = useRef(false);
   const lockedRef = useRef(locked);
   lockedRef.current = locked;
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
@@ -15,11 +16,17 @@ export const LocalCamera: React.FC<{ locked: boolean }> = ({ locked }) => {
   const [fps, setFps] = useState(15);
   const [active, setActive] = useState(false);
   const [requesting, setRequesting] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
   const [status, setStatus] = useState('Camera off. No frames are saved or sent.');
   const [snapshot, setSnapshot] = useState<string | null>(null);
 
   const stop = useCallback(() => {
     requestId.current += 1;
+    if (analysisRunning.current) {
+      analysisRunning.current = false;
+      void api('/api/stop', {}).catch(() => {});
+    }
+    setAnalyzing(false);
     stream.current?.getTracks().forEach(track => track.stop());
     stream.current = null;
     if (video.current) video.current.srcObject = null;
@@ -117,6 +124,35 @@ export const LocalCamera: React.FC<{ locked: boolean }> = ({ locked }) => {
     }
   };
 
+  const analyzeText = async () => {
+    if (!stream.current || !video.current || !video.current.videoWidth || analyzing || lockedRef.current) {
+      setStatus('Wait for an authorized live frame before local OCR.');
+      return;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.min(video.current.videoWidth, 1280);
+    canvas.height = Math.round(canvas.width * video.current.videoHeight / video.current.videoWidth);
+    canvas.getContext('2d')?.drawImage(video.current, 0, 0, canvas.width, canvas.height);
+    const encoded = canvas.toDataURL('image/jpeg', 0.8).split(',')[1];
+    if (!encoded || encoded.length > 1400000) {
+      setStatus('Frame is too large for local OCR. Select a lower resolution.');
+      return;
+    }
+    const request = requestId.current;
+    analysisRunning.current = true;
+    setAnalyzing(true);
+    setStatus('Analyzing this frame locally with Tesseract…');
+    try {
+      const result = await api<{ text: string }>('/api/vision/ocr', { action: 'ocr', image_base64: encoded });
+      if (request === requestId.current) setStatus(result.text ? 'Local OCR complete. Unverified text is shown in Intelligence Canvas.' : 'Local OCR found no text.');
+    } catch (error) {
+      if (request === requestId.current) setStatus(error instanceof Error ? error.message : 'Local OCR failed.');
+    } finally {
+      analysisRunning.current = false;
+      if (request === requestId.current) setAnalyzing(false);
+    }
+  };
+
   const capture = () => {
     if (!video.current || !stream.current || video.current.videoWidth === 0) return;
     const canvas = document.createElement('canvas');
@@ -129,7 +165,7 @@ export const LocalCamera: React.FC<{ locked: boolean }> = ({ locked }) => {
 
   return <section className="cc-card" aria-label="Local camera preview">
     <h3>Local Camera Preview</h3>
-    <p className="cc-hint">Permission is requested only when you start. Video stays in this browser; no model analysis or network camera connection is enabled here.</p>
+    <p className="cc-hint">Permission is requested only when you start. Preview stays in this browser. Analyze text transfers one chosen frame to the local Jarvis process for optional Tesseract OCR; no cloud or network camera connection is used.</p>
     <div className="cc-row" style={{ flexWrap: 'wrap' }}>
       <label>Role <select aria-label="Camera role" value={role} onChange={e => setRole(e.target.value)} disabled={active}>
         <option value="user">User facing</option><option value="workbench">Workbench</option>
@@ -146,6 +182,7 @@ export const LocalCamera: React.FC<{ locked: boolean }> = ({ locked }) => {
       <button type="button" onClick={start} disabled={active || requesting || locked}>Start camera</button>
       <button type="button" onClick={stop} disabled={!active && !requesting}>Stop camera</button>
       <button type="button" onClick={capture} disabled={!active}>Capture frame</button>
+      <button type="button" onClick={analyzeText} disabled={!active || analyzing || locked}>Analyze text locally</button>
     </div>
     <p role="status" aria-live="polite">{active && <span className="cc-badge live">CAMERA ON · {role}</span>} {status}</p>
     <video ref={video} autoPlay muted playsInline aria-label="Local camera live preview" style={{ display: active ? 'block' : 'none', maxWidth: '100%', maxHeight: 380 }} />
