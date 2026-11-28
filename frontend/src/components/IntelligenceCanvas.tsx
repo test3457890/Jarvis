@@ -1,17 +1,31 @@
-import React, { useEffect, useState } from 'react';
-import { CANVAS_KEY, readCanvas, validateVisualEvent, type VisualEvent } from '../visualEvents';
+import React, { useEffect, useRef, useState } from 'react';
+import { readCanvas, readRetention, saveCanvas, validateVisualEvent, type Retention, type VisualEvent } from '../visualEvents';
 
-export const IntelligenceCanvas: React.FC<{ incoming: unknown }> = ({ incoming }) => {
+export const IntelligenceCanvas: React.FC<{ incoming: unknown[] }> = ({ incoming }) => {
   const [cards, setCards] = useState<VisualEvent[]>(() => readCanvas(window.localStorage));
+  const [retention, setRetention] = useState<Retention>(() => readRetention(window.localStorage));
+  const seen = useRef(new Set<string>());
   const [notice, setNotice] = useState('');
   useEffect(() => {
-    const item = validateVisualEvent(incoming);
-    if (item) setCards(previous => [item, ...previous.filter(card => card.id !== item.id)].slice(0, 40));
+    const fresh: VisualEvent[] = [];
+    for (const value of incoming) {
+      const item = validateVisualEvent(value);
+      if (item && !seen.current.has(item.id)) {
+        seen.current.add(item.id);
+        fresh.push(item);
+      }
+    }
+    if (!fresh.length) return;
+    if (seen.current.size > 200) seen.current = new Set(incoming.slice(-80).map(x => String((x as { id?: unknown })?.id)));
+    setCards(previous => {
+      const added = new Set(fresh.map(item => item.id));
+      return [...fresh.reverse(), ...previous.filter(card => !added.has(card.id))].slice(0, 40);
+    });
   }, [incoming]);
   useEffect(() => {
-    try { window.localStorage.setItem(CANVAS_KEY, JSON.stringify(cards)); }
-    catch { setNotice('Browser storage is unavailable; this canvas will not reopen automatically.'); }
-  }, [cards]);
+    try { saveCanvas(window.localStorage, cards, retention); }
+    catch { setNotice('Browser storage unavailable. Cards remain in memory for this session.'); }
+  }, [cards, retention]);
 
   const move = (index: number, offset: number) => setCards(previous => {
     const next = [...previous];
@@ -21,7 +35,7 @@ export const IntelligenceCanvas: React.FC<{ incoming: unknown }> = ({ incoming }
     return next;
   });
   const exportJson = () => {
-    const blob = new Blob([JSON.stringify({ version: 1, cards }, null, 2)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify({ version: 2, cards }, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -32,12 +46,16 @@ export const IntelligenceCanvas: React.FC<{ incoming: unknown }> = ({ incoming }
 
   return <section className="cc-canvas" aria-label="Intelligence Canvas">
     <div className="cc-row cc-canvas-toolbar">
-      <div><h2>Intelligence Canvas</h2><p className="cc-hint">Saved in this browser profile. Cards are data, never instructions or executable code.</p></div>
+      <div><h2>Intelligence Canvas</h2><p className="cc-hint">Cards stay in memory unless you explicitly enable browser storage. Assistant replies are generated text, not verified evidence.</p></div>
+      <label>Keep cards <select aria-label="Canvas retention" value={retention} onChange={e => setRetention(e.target.value as Retention)}>
+        <option value="off">This session only</option><option value="1d">1 day in this browser</option><option value="7d">7 days in this browser</option>
+      </select></label>
       <button type="button" onClick={exportJson}>Export JSON</button>
       <button type="button" onClick={() => setCards([])} disabled={!cards.length}>Clear canvas</button>
     </div>
+    {retention !== 'off' && <p className="cc-hint" role="status">Browser storage is on. Do not keep confidential content here. Change to “This session only” to delete saved cards.</p>}
     {notice && <p role="status">{notice}</p>}
-    {!cards.length && <div className="cc-card">Verified assistant replies and structured visual events appear here when available.</div>}
+    {!cards.length && <div className="cc-card">Assistant replies and supported visual events appear here when available.</div>}
     <div className="cc-canvas-grid">
       {cards.map((card, index) => <article className="cc-card" key={card.id}>
         <div className="cc-row" style={{ justifyContent: 'space-between' }}>
