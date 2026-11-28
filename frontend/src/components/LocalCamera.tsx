@@ -41,6 +41,8 @@ export const LocalCamera: React.FC<{ locked: boolean }> = ({ locked }) => {
   }, [locked, stop]);
   useEffect(() => () => {
     requestId.current += 1;
+    if (analysisRunning.current) void api('/api/stop', {}).catch(() => {});
+    analysisRunning.current = false;
     stream.current?.getTracks().forEach(track => track.stop());
     stream.current = null;
   }, []);
@@ -148,8 +150,10 @@ export const LocalCamera: React.FC<{ locked: boolean }> = ({ locked }) => {
     } catch (error) {
       if (request === requestId.current) setStatus(error instanceof Error ? error.message : 'Local OCR failed.');
     } finally {
-      analysisRunning.current = false;
-      if (request === requestId.current) setAnalyzing(false);
+      if (request === requestId.current) {
+        analysisRunning.current = false;
+        setAnalyzing(false);
+      }
     }
   };
 
