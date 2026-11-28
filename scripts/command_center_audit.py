@@ -166,10 +166,13 @@ def run_audit() -> tuple[int, int]:
                 ))
 
                 def verify_canvas():
-                    page.evaluate("""() => localStorage.setItem('jarvis-intelligence-canvas-v1', JSON.stringify([
-                        {id:'fixture_1', kind:'summary', title:'Synthetic bench note', text:'Synthetic fixture only', assistant:'tuki', provenance:'simulation'},
-                        {id:'fixture_2', kind:'progress', title:'Synthetic progress', value:35, provenance:'simulation'}
-                    ]))""")
+                    page.evaluate("""() => {
+                        localStorage.setItem('jarvis-intelligence-canvas-retention-v2', '1d');
+                        localStorage.setItem('jarvis-intelligence-canvas-v1', JSON.stringify({version:2, expiresAt:Date.now()+86400000, cards:[
+                          {id:'fixture_1', kind:'summary', title:'Synthetic bench note', text:'Synthetic fixture only', assistant:'tuki', provenance:'simulation'},
+                          {id:'fixture_2', kind:'progress', title:'Synthetic progress', value:35, provenance:'simulation'}
+                        ]}));
+                    }""")
                     page.reload(wait_until="networkidle")
                     page.get_by_role("button", name="Intelligence Canvas").click()
                     canvas = page.get_by_role("region", name="Intelligence Canvas")
