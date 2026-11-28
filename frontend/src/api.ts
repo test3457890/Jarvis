@@ -37,3 +37,30 @@ export function subscribeEvents(onEvent: (ev: { kind: string; data: any }) => vo
   };
   return () => es.close();
 }
+
+// Fail closed even when a transport or test double ignores AbortController.
+export async function cameraAuthorized(timeoutMs = 3000): Promise<boolean> {
+  const key = sessionKey();
+  if (!key) throw new Error('Camera authorization unavailable');
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const operation = fetch('/api/state', {
+      headers: { 'X-Jarvis-Key': key }, signal: controller.signal, cache: 'no-store',
+    }).then(async response => {
+      if (!response.ok) throw new Error('Camera authorization unavailable');
+      const state: unknown = await response.json();
+      if (!state || typeof state !== 'object' || typeof (state as Record<string, unknown>).lockdown !== 'boolean')
+        throw new Error('Invalid camera authorization response');
+      return !(state as { lockdown: boolean }).lockdown;
+    });
+    return await Promise.race([operation, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error('Camera authorization timed out'));
+      }, timeoutMs);
+    })]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
