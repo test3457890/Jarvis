@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, cameraAuthorized } from '../api';
 
 // Browser media permissions are granted only after the user presses Start.
-export const LocalCamera: React.FC<{ locked: boolean }> = ({ locked }) => {
+export const LocalCamera: React.FC<{ locked: boolean; role: 'user' | 'workbench' }> = ({ locked, role }) => {
   const video = useRef<HTMLVideoElement>(null);
   const stream = useRef<MediaStream | null>(null);
   const requestId = useRef(0);
@@ -11,7 +11,6 @@ export const LocalCamera: React.FC<{ locked: boolean }> = ({ locked }) => {
   lockedRef.current = locked;
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [deviceId, setDeviceId] = useState('');
-  const [role, setRole] = useState('user');
   const [resolution, setResolution] = useState('640x480');
   const [fps, setFps] = useState(15);
   const [active, setActive] = useState(false);
@@ -167,13 +166,10 @@ export const LocalCamera: React.FC<{ locked: boolean }> = ({ locked }) => {
     setStatus('One frame captured in browser memory. Stop clears it.');
   };
 
-  return <section className="cc-card" aria-label="Local camera preview">
-    <h3>Local Camera Preview</h3>
+  return <section className="cc-card" aria-label={`${role === 'user' ? 'User' : 'Workbench'} camera preview`}>
+    <h3>{role === 'user' ? 'User-facing camera' : 'Overhead workbench camera'}</h3>
     <p className="cc-hint">Permission is requested only when you start. Preview stays in this browser. Analyze text transfers one chosen frame to the local Jarvis process for optional Tesseract OCR; no cloud or network camera connection is used.</p>
     <div className="cc-row" style={{ flexWrap: 'wrap' }}>
-      <label>Role <select aria-label="Camera role" value={role} onChange={e => setRole(e.target.value)} disabled={active}>
-        <option value="user">User facing</option><option value="workbench">Workbench</option>
-      </select></label>
       <label>Device <select aria-label="Camera device" value={deviceId} onChange={e => setDeviceId(e.target.value)} disabled={active}>
         <option value="">Browser default</option>{devices.map(d => <option key={d.deviceId} value={d.deviceId}>{d.label || 'Authorized camera'}</option>)}
       </select></label>
@@ -181,7 +177,7 @@ export const LocalCamera: React.FC<{ locked: boolean }> = ({ locked }) => {
         <option>640x480</option><option>1280x720</option>
       </select></label>
       <label>Frames per second <select aria-label="Camera frame rate" value={fps} onChange={e => setFps(Number(e.target.value))} disabled={active}>
-        <option value={10}>10</option><option value={15}>15</option><option value={30}>30</option>
+        <option value={10}>10</option><option value={15}>15</option>
       </select></label>
       <button type="button" onClick={start} disabled={active || requesting || locked}>Start camera</button>
       <button type="button" onClick={stop} disabled={!active && !requesting}>Stop camera</button>
