@@ -1,12 +1,14 @@
-// All visual content is data. Only these component shapes may enter the canvas.
+// Visual events carry data, never executable markup or action authority.
+export type Provenance = 'assistant-response' | 'measured' | 'source-record' | 'verified' | 'simulation' | 'placeholder';
 export type VisualEvent =
-  | { id: string; kind: 'summary'; title: string; text: string; assistant: 'jarvis' | 'tuki'; provenance: 'actual' | 'simulation' | 'placeholder' }
-  | { id: string; kind: 'source'; title: string; url: string; text: string; provenance: 'actual' | 'simulation' | 'placeholder' }
-  | { id: string; kind: 'comparison'; title: string; columns: string[]; rows: string[][]; provenance: 'actual' | 'simulation' | 'placeholder' }
-  | { id: string; kind: 'progress'; title: string; value: number; provenance: 'actual' | 'simulation' | 'placeholder' };
+  | { id: string; kind: 'summary'; title: string; text: string; assistant: 'jarvis' | 'tuki'; provenance: Provenance }
+  | { id: string; kind: 'source'; title: string; url: string; text: string; provenance: Provenance }
+  | { id: string; kind: 'comparison'; title: string; columns: string[]; rows: string[][]; provenance: Provenance }
+  | { id: string; kind: 'progress'; title: string; value: number; provenance: Provenance };
 
 const text = (x: unknown, max = 5000): x is string => typeof x === 'string' && x.length > 0 && x.length <= max;
-const provenance = (x: unknown): x is VisualEvent['provenance'] => x === 'actual' || x === 'simulation' || x === 'placeholder';
+const provenance = (x: unknown): x is Provenance =>
+  x === 'assistant-response' || x === 'measured' || x === 'source-record' || x === 'verified' || x === 'simulation' || x === 'placeholder';
 
 export function validateVisualEvent(value: unknown): VisualEvent | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -28,13 +30,39 @@ export function validateVisualEvent(value: unknown): VisualEvent | null {
   return null;
 }
 
+export type Retention = 'off' | '1d' | '7d';
 export const CANVAS_KEY = 'jarvis-intelligence-canvas-v1';
-export function readCanvas(storage: Pick<Storage, 'getItem'>): VisualEvent[] {
+export const CANVAS_RETENTION_KEY = 'jarvis-intelligence-canvas-retention-v2';
+type ReadStorage = Pick<Storage, 'getItem'>;
+type WriteStorage = Pick<Storage, 'setItem' | 'removeItem'>;
+
+export function readRetention(storage: ReadStorage): Retention {
   try {
+    const value = storage.getItem(CANVAS_RETENTION_KEY);
+    return value === '1d' || value === '7d' ? value : 'off';
+  } catch { return 'off'; }
+}
+
+export function readCanvas(storage: ReadStorage, now = Date.now()): VisualEvent[] {
+  try {
+    if (readRetention(storage) === 'off') return [];
     const raw = storage.getItem(CANVAS_KEY);
     if (!raw || raw.length > 300000) return [];
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.slice(0, 40).map(validateVisualEvent).filter((e): e is VisualEvent => e !== null);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+    const saved = parsed as { version?: unknown; expiresAt?: unknown; cards?: unknown };
+    if (saved.version !== 2 || typeof saved.expiresAt !== 'number' || saved.expiresAt <= now || !Array.isArray(saved.cards)) return [];
+    return saved.cards.slice(0, 40).map(validateVisualEvent).filter((e): e is VisualEvent => e !== null);
   } catch { return []; }
+}
+
+export function saveCanvas(storage: WriteStorage, cards: VisualEvent[], retention: Retention, now = Date.now()): void {
+  if (retention === 'off') {
+    storage.removeItem(CANVAS_KEY);
+    storage.removeItem(CANVAS_RETENTION_KEY);
+    return;
+  }
+  const period = retention === '1d' ? 86400000 : 604800000;
+  storage.setItem(CANVAS_RETENTION_KEY, retention);
+  storage.setItem(CANVAS_KEY, JSON.stringify({ version: 2, expiresAt: now + period, cards: cards.slice(0, 40) }));
 }
