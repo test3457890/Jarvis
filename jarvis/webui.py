@@ -11,7 +11,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import assistants, config, images
+from . import assistants, config, images, vision
 
 UI_FILE = Path(__file__).with_name("ui.html")
 CC_DIR = Path(__file__).with_name("static") / "cc"
@@ -283,7 +283,8 @@ def serve(app, port: int):
                     self._drain_rejected_body()
                     return self._json({"error": "one content length required; transfer encoding is unsupported"}, 400)
                 length = int(lengths[0])
-                limit = images.MAX_UPLOAD_JSON if self.path in ("/api/images/lookup", "/api/documents/preview") else 100_000
+                limit = (vision.MAX_FRAME_JSON if self.path == "/api/vision/ocr" else
+                         images.MAX_UPLOAD_JSON if self.path in ("/api/images/lookup", "/api/documents/preview") else 100_000)
                 if not 0 <= length <= limit:
                     self._drain_rejected_body()
                     return self._json({"error": "invalid content length"}, 400)
@@ -420,6 +421,7 @@ def serve(app, port: int):
                         "/api/voice-studio": app.voice_studio_operation,
                         "/api/uia": app.uia_operation,
                         "/api/smarthome": app.smarthome_operation,
+                        "/api/vision/ocr": app.vision_ocr_operation,
                         "/api/sentinel-ops": app.sentinel_ops_operation,
                         "/api/containers": app.containers_operation,
                         "/api/coop-agents": app.coop_agents_operation,
