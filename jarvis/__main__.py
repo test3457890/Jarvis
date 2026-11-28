@@ -25,6 +25,7 @@ from . import (
     macros, mcp_client, memextract, monitors, net, nomad, planner, pro_workspace, providers, recovery, secure,
     sentinel, setupwizard, skills, speech_engines, telemetry, undo, voice_profile, watchchecks, workflows,
 )
+from . import visual_events
 from .brain import Brain
 from .memory import Memory
 
@@ -848,7 +849,10 @@ class App:
         return setupwizard.summary(self.cfg)
 
     def vitals_operation(self):
-        return telemetry.snapshot()
+        snapshot = telemetry.snapshot()
+        for card in visual_events.vitals_cards(snapshot):
+            self.emit("visual_result", card)
+        return snapshot
 
     def providers_operation(self, data=None):
         if data is None:
@@ -1360,11 +1364,14 @@ class App:
         """Professional Document Generation, Citations & Knowledge Graph (Phase 9)."""
         from . import office_docs
         if data is None:
-            return {
+            result = {
                 "citations": office_docs.list_citations(self.memory),
                 "knowledge_graph": office_docs.query_knowledge_graph(self.memory),
                 "export_dir": str(office_docs.output_docs_dir(self.cfg)),
             }
+            for card in visual_events.citation_cards(result["citations"]):
+                self.emit("visual_result", card)
+            return result
         action = str(data.get("action") or "").strip().lower()
         if action == "generate_docx":
             return office_docs.generate_docx(
