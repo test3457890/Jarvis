@@ -400,7 +400,7 @@ def serve(app, port: int):
             elif self.path in ("/api/mcp", "/api/conversations", "/api/projects", "/api/feeds", "/api/documents/preview",
                                "/api/providers", "/api/tools/dry-run", "/api/bgtasks", "/api/monitors", "/api/macros", "/api/daily-summary",
                                "/api/pro", "/api/companion", "/api/geospatial", "/api/voice-studio",
-                               "/api/uia", "/api/smarthome", "/api/sentinel-ops", "/api/containers",
+                               "/api/uia", "/api/smarthome", "/api/vision/ocr", "/api/sentinel-ops", "/api/containers",
                                "/api/coop-agents", "/api/office", "/api/catalogue"):
                 try:
                     ops = {
