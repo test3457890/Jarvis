@@ -62,6 +62,7 @@ export const IntelligenceCanvas: React.FC<{ incoming: unknown[] }> = ({ incoming
           <strong>{card.title}</strong><span className="cc-badge">{card.provenance}</span>
         </div>
         {card.kind === 'summary' && <p>{card.text} <span className="cc-hint">— {card.assistant.toUpperCase()}</span></p>}
+        {card.kind === 'observation' && <p>{card.text}</p>}
         {card.kind === 'source' && <p>{card.text} <a href={card.url} target="_blank" rel="noopener noreferrer">Open source</a></p>}
         {card.kind === 'progress' && <div><progress value={card.value} max={100} aria-label={card.title} /> {card.value}%</div>}
         {card.kind === 'comparison' && <div className="cc-canvas-overflow"><table className="cc-table"><thead><tr>{card.columns.map((c, i) => <th key={i}>{c}</th>)}</tr></thead><tbody>{card.rows.map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j}>{cell}</td>)}</tr>)}</tbody></table></div>}
