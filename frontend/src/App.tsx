@@ -20,7 +20,7 @@ export const App: React.FC = () => {
     const unsub = subscribeEvents((ev) => {
       if (ev.kind === 'status') setCoreStatus(String(ev.data || 'idle'));
       else if (ev.kind === 'reply' && ev.data?.text) {
-        const who = ev.data.assistant === 'tuki' ? 'tuki' : 'jarvis';
+        const who = String(ev.data.assistant || '').toLowerCase() === 'tuki' ? 'tuki' : 'jarvis';
         setCoreStatus('idle', who);
         addMessage(who, ev.data.text);
         setVisualEvents(previous => [...previous, { id: `reply-${Date.now()}-${Math.random().toString(36).slice(2)}`, kind: 'summary', title: `${who.toUpperCase()} generated response`, text: ev.data.text, assistant: who, provenance: 'assistant-response' }].slice(-80));
