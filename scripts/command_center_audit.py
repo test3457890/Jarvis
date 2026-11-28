@@ -190,6 +190,32 @@ def run_audit() -> tuple[int, int]:
                     page.get_by_role("button", name="Workspaces").click()
                 check("Intelligence Canvas restores, reorders and exports synthetic cards", verify_canvas)
 
+                def verify_live_visual_results():
+                    page.get_by_role("button", name="Intelligence Canvas").click()
+                    canvas = page.get_by_role("region", name="Intelligence Canvas")
+                    canvas.get_by_role("button", name="Clear canvas").click()
+                    canvas.get_by_label("Canvas retention").select_option("off")
+                    page.wait_for_function("!localStorage.getItem('jarvis-intelligence-canvas-v1')")
+                    for i in range(12):
+                        app.emit("visual_result", {"id": f"burst_{i}", "kind": "progress", "title": f"Actual event {i}",
+                                                   "value": i, "provenance": "measured"})
+                    expect(canvas.locator("article")).to_have_count(12)
+                    app.reply("Synthetic response for UI audit", speak=False, assistant="TUKI")
+                    expect(canvas.get_by_text("Synthetic response for UI audit")).to_be_visible()
+                    expect(canvas.locator("article").filter(has_text="Synthetic response for UI audit")).to_contain_text("assistant-response")
+                    from jarvis import office_docs
+                    office_docs.add_citation(app.memory, "synthetic_fixture", "Fixture Author", "2026",
+                                             "Synthetic component source", venue="Test fixture", url="https://example.org/spec")
+                    app.office_operation()
+                    expect(canvas.get_by_text("Synthetic component source", exact=True)).to_be_visible()
+                    expect(canvas.locator("article").filter(has_text="Synthetic component source")).to_contain_text("source-record")
+                    assert page.evaluate("localStorage.getItem('jarvis-intelligence-canvas-v1')") is None
+                    page.reload(wait_until="networkidle")
+                    page.get_by_role("button", name="Intelligence Canvas").click()
+                    expect(page.get_by_role("region", name="Intelligence Canvas").locator("article")).to_have_count(0)
+                    page.get_by_role("button", name="Workspaces").click()
+                check("Backend visual results survive bursts without automatic storage", verify_live_visual_results)
+
                 def verify_local_camera():
                     page.locator("button[data-cc-ws='smarthome']").click()
                     page.evaluate("""() => {
