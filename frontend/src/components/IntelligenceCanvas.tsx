@@ -34,6 +34,48 @@ export const IntelligenceCanvas: React.FC<{ incoming: unknown[] }> = ({ incoming
     [next[index], next[target]] = [next[target], next[index]];
     return next;
   });
+  const detach = (card: VisualEvent) => {
+    const popup = window.open('', '_blank', 'width=580,height=480');
+    if (!popup) { setNotice('Allow popups to detach this card.'); return; }
+    popup.opener = null;
+    const doc = popup.document;
+    doc.title = `JARVIS card: ${card.title}`;
+    doc.body.style.cssText = 'background:#0b1424;color:#e6f3ff;font:16px system-ui;padding:24px;';
+    const heading = doc.createElement('h1');
+    heading.textContent = card.title;
+    doc.body.append(heading);
+    const label = doc.createElement('p');
+    label.textContent = card.provenance;
+    doc.body.append(label);
+    if (card.kind === 'summary' || card.kind === 'source' || card.kind === 'observation') {
+      const paragraph = doc.createElement('p');
+      paragraph.textContent = card.text;
+      doc.body.append(paragraph);
+    }
+    if (card.kind === 'source') {
+      const link = doc.createElement('a');
+      link.textContent = 'Open source';
+      link.href = card.url;
+      link.rel = 'noopener noreferrer';
+      doc.body.append(link);
+    }
+    if (card.kind === 'progress') {
+      const progress = doc.createElement('progress');
+      progress.max = 100; progress.value = card.value;
+      doc.body.append(progress, doc.createTextNode(` ${card.value}%`));
+    }
+    if (card.kind === 'comparison') {
+      const table = doc.createElement('table');
+      const header = doc.createElement('tr');
+      card.columns.forEach(value => { const cell = doc.createElement('th'); cell.textContent = value; header.append(cell); });
+      table.append(header);
+      card.rows.forEach(row => { const line = doc.createElement('tr'); row.forEach(value => {
+        const cell = doc.createElement('td'); cell.textContent = value; line.append(cell);
+      }); table.append(line); });
+      doc.body.append(table);
+    }
+  };
+
   const exportJson = () => {
     const blob = new Blob([JSON.stringify({ version: 2, cards }, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -69,6 +111,7 @@ export const IntelligenceCanvas: React.FC<{ incoming: unknown[] }> = ({ incoming
         <div className="cc-row cc-canvas-controls">
           <button type="button" aria-label={`Move ${card.title} earlier`} disabled={index === 0} onClick={() => move(index, -1)}>↑</button>
           <button type="button" aria-label={`Move ${card.title} later`} disabled={index === cards.length - 1} onClick={() => move(index, 1)}>↓</button>
+          <button type="button" aria-label={`Detach ${card.title}`} onClick={() => detach(card)}>Detach</button>
           <button type="button" aria-label={`Remove ${card.title}`} onClick={() => setCards(previous => previous.filter(c => c.id !== card.id))}>Remove</button>
         </div>
       </article>)}
