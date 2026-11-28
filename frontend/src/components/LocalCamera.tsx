@@ -112,7 +112,8 @@ export const LocalCamera: React.FC<{ locked: boolean }> = ({ locked }) => {
     } catch (error) {
       if (currentRequest !== requestId.current) return;
       stop();
-      setStatus(error instanceof Error ? `Camera unavailable: ${error.name}` : 'Camera unavailable.');
+      setStatus(error instanceof Error && error.message.startsWith('Camera authorization')
+        ? error.message : error instanceof Error ? `Camera unavailable: ${error.name}` : 'Camera unavailable.');
     }
   };
 
