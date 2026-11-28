@@ -234,6 +234,16 @@ def run_audit() -> tuple[int, int]:
                     page.keyboard.press("Escape")
                     expect(camera.get_by_role("status")).to_contain_text("Camera off")
                     assert page.evaluate("window.__TEST_ESCAPE__.readyState") == "ended"
+                    page.evaluate("""() => {
+                        window.__TEST_BACKEND_LOSS__ = document.createElement('canvas').captureStream(5).getVideoTracks()[0];
+                        navigator.mediaDevices.getUserMedia = async () => new MediaStream([window.__TEST_BACKEND_LOSS__]);
+                    }""")
+                    camera.get_by_role("button", name="Start camera").click()
+                    expect(camera.get_by_text("CAMERA ON", exact=False)).to_be_visible()
+                    page.route("**/api/state", lambda route: None)
+                    expect(camera.get_by_role("status")).to_contain_text("Camera off", timeout=7000)
+                    assert page.evaluate("window.__TEST_BACKEND_LOSS__.readyState") == "ended"
+                    page.unroute("**/api/state")
                     page.route("**/api/state", lambda route: None)
                     camera.get_by_role("button", name="Start camera").click()
                     expect(camera.get_by_role("status")).to_contain_text("Camera authorization timed out", timeout=7000)
