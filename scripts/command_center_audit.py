@@ -234,14 +234,25 @@ def run_audit() -> tuple[int, int]:
                         const track = document.createElement('canvas').captureStream(5).getVideoTracks()[0];
                         window.__TEST_CAMERA_TRACK__ = track;
                         Object.defineProperty(navigator, 'mediaDevices', {configurable:true, value: {
-                            getUserMedia: async () => new MediaStream([track]),
+                            getUserMedia: async (constraints) => { window.__TEST_CAMERA_CONSTRAINTS__ = constraints; return new MediaStream([track]); },
                             enumerateDevices: async () => [{kind:'videoinput', deviceId:'synthetic', label:'Synthetic camera'}]
                         }});
                     }""")
-                    camera = page.get_by_role("region", name="Local camera preview")
+                    camera = page.get_by_role("region", name="User camera preview")
+                    workbench = page.get_by_role("region", name="Workbench camera preview")
                     camera.get_by_role("button", name="Start camera").click()
                     expect(camera.get_by_text("CAMERA ON", exact=False)).to_be_visible()
+                    assert page.evaluate("window.__TEST_CAMERA_CONSTRAINTS__.video.frameRate.max") <= 15
+                    page.evaluate("""() => {
+                        window.__TEST_WORKBENCH_TRACK__ = document.createElement('canvas').captureStream(5).getVideoTracks()[0];
+                        navigator.mediaDevices.getUserMedia = async () => new MediaStream([window.__TEST_WORKBENCH_TRACK__]);
+                    }""")
+                    workbench.get_by_role("button", name="Start camera").click()
+                    expect(workbench.get_by_text("CAMERA ON", exact=False)).to_be_visible()
                     camera.get_by_role("button", name="Stop camera").click()
+                    expect(workbench.get_by_text("CAMERA ON", exact=False)).to_be_visible()
+                    workbench.get_by_role("button", name="Stop camera").click()
+                    assert page.evaluate("window.__TEST_WORKBENCH_TRACK__.readyState") == "ended"
                     expect(camera.get_by_role("status")).to_contain_text("Camera off")
                     assert page.evaluate("window.__TEST_CAMERA_TRACK__.readyState") == "ended"
                     page.evaluate("""() => {
