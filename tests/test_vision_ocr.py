@@ -30,7 +30,7 @@ def test_local_ocr_uses_temporary_sanitized_image_and_no_cloud():
 
     def fake_popen(args, **kwargs):
         image, target = Path(args[1]), Path(args[2])
-        assert image.is_file() and image.read_bytes().startswith(b"\\x89PNG")
+        assert image.is_file() and image.read_bytes().startswith(bytes([137, 80, 78, 71]))
         target.with_suffix(".txt").write_text("Synthetic resistor label", encoding="utf-8")
         seen.append(image)
         return Finished()
