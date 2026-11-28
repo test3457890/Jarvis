@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import socket
 import tempfile
+from unittest.mock import patch
 
 from playwright.sync_api import sync_playwright, expect
 
@@ -209,6 +210,17 @@ def run_audit() -> tuple[int, int]:
                     app.office_operation()
                     expect(canvas.get_by_text("Synthetic component source", exact=True)).to_be_visible()
                     expect(canvas.locator("article").filter(has_text="Synthetic component source")).to_contain_text("source-record")
+                    with patch("jarvis.vision.ocr_frame", return_value={"text": "Synthetic label 10K", "engine": "local-tesseract",
+                                                                   "provenance": "machine-observation", "confidence": None}):
+                        result = page.evaluate("""async () => {
+                            const response = await fetch('/api/vision/ocr', {method:'POST',
+                              headers:{'X-Jarvis-Key':window.__JARVIS_SESSION__, 'Content-Type':'application/json'},
+                              body:JSON.stringify({action:'ocr',image_base64:'synthetic-fixture'})});
+                            return {status:response.status, body:await response.json()};
+                        }""")
+                    assert result["status"] == 200 and result["body"]["text"] == "Synthetic label 10K"
+                    expect(canvas.get_by_text("Synthetic label 10K")).to_be_visible()
+                    expect(canvas.locator("article").filter(has_text="Synthetic label 10K")).to_contain_text("machine-observation")
                     assert page.evaluate("localStorage.getItem('jarvis-intelligence-canvas-v1')") is None
                     page.reload(wait_until="networkidle")
                     page.get_by_role("button", name="Intelligence Canvas").click()
