@@ -217,6 +217,27 @@ def run_audit() -> tuple[int, int]:
                     camera.get_by_role("button", name="Start camera").click()
                     expect(camera.get_by_role("status")).to_contain_text("Lockdown blocks camera activation")
                     page.unroute("**/api/state")
+                    page.evaluate("""() => {
+                        window.__TEST_DISCONNECT__ = document.createElement('canvas').captureStream(5).getVideoTracks()[0];
+                        navigator.mediaDevices.getUserMedia = async () => new MediaStream([window.__TEST_DISCONNECT__]);
+                    }""")
+                    camera.get_by_role("button", name="Start camera").click()
+                    expect(camera.get_by_text("CAMERA ON", exact=False)).to_be_visible()
+                    page.evaluate("""() => { window.__TEST_DISCONNECT__.stop(); window.__TEST_DISCONNECT__.dispatchEvent(new Event('ended')); }""")
+                    expect(camera.get_by_role("status")).to_contain_text("Camera off")
+                    page.evaluate("""() => {
+                        window.__TEST_ESCAPE__ = document.createElement('canvas').captureStream(5).getVideoTracks()[0];
+                        navigator.mediaDevices.getUserMedia = async () => new MediaStream([window.__TEST_ESCAPE__]);
+                    }""")
+                    camera.get_by_role("button", name="Start camera").click()
+                    expect(camera.get_by_text("CAMERA ON", exact=False)).to_be_visible()
+                    page.keyboard.press("Escape")
+                    expect(camera.get_by_role("status")).to_contain_text("Camera off")
+                    assert page.evaluate("window.__TEST_ESCAPE__.readyState") == "ended"
+                    page.route("**/api/state", lambda route: None)
+                    camera.get_by_role("button", name="Start camera").click()
+                    expect(camera.get_by_role("status")).to_contain_text("Camera authorization timed out", timeout=7000)
+                    page.unroute("**/api/state")
                     page.locator("button[data-cc-ws='console']").click()
                 check("Local camera starts only on click and stops synthetic track", verify_local_camera)
 
