@@ -227,7 +227,10 @@ export const WorkspaceView: React.FC<{ id: WorkspaceId }> = ({ id }) => {
   if (id === 'smarthome') {
     return (
       <div className="cc-stack">
-        <LocalCamera locked={Boolean(appState.lockdown)} />
+        <div className="cc-grid">
+          <LocalCamera role="user" locked={Boolean(appState.lockdown)} />
+          <LocalCamera role="workbench" locked={Boolean(appState.lockdown)} />
+        </div>
         <div className="cc-card">
           <h3>Smart Home &amp; Authorized Camera Center</h3>
           <p className="cc-hint">Owner-authorized Home Assistant, ONVIF, RTSP, Frigate NVR, and public weather/traffic webcams only. DPAPI credentials; facial ID prohibited.</p>
