@@ -13,7 +13,7 @@ export const App: React.FC = () => {
   } = useCCStore();
   const [palQuery, setPalQuery] = useState('');
   const [canvasOpen, setCanvasOpen] = useState(false);
-  const [visualEvent, setVisualEvent] = useState<unknown>(null);
+  const [visualEvents, setVisualEvents] = useState<unknown[]>([]);
 
   useEffect(() => {
     api('/api/state').then(setAppState).catch(() => {});
@@ -23,10 +23,12 @@ export const App: React.FC = () => {
         const who = ev.data.assistant === 'tuki' ? 'tuki' : 'jarvis';
         setCoreStatus('idle', who);
         addMessage(who, ev.data.text);
-        setVisualEvent({ id: `reply-${Date.now()}-${Math.random().toString(36).slice(2)}`, kind: 'summary', title: `${who.toUpperCase()} response`, text: ev.data.text, assistant: who, provenance: 'actual' });
+        setVisualEvents(previous => [...previous, { id: `reply-${Date.now()}-${Math.random().toString(36).slice(2)}`, kind: 'summary', title: `${who.toUpperCase()} generated response`, text: ev.data.text, assistant: who, provenance: 'assistant-response' }].slice(-80));
       } else if (ev.kind === 'visual') {
         // Model-provided claims are unverified until a trusted producer supplies evidence.
-        setVisualEvent({ ...ev.data, provenance: 'placeholder' });
+        setVisualEvents(previous => [...previous, { ...ev.data, provenance: 'placeholder' }].slice(-80));
+      } else if (ev.kind === 'visual_result') {
+        setVisualEvents(previous => [...previous, ev.data].slice(-80));
       } else if (ev.kind === 'pending') {
         setPendingApproval(ev.data?.id ? { id: ev.data.id, summary: ev.data.text || 'Confirm action' } : null);
       }
@@ -130,7 +132,7 @@ export const App: React.FC = () => {
           )}
 
           <main className="cc-main">
-            <div hidden={!canvasOpen}><IntelligenceCanvas incoming={visualEvent} /></div>
+            <div hidden={!canvasOpen}><IntelligenceCanvas incoming={visualEvents} /></div>
             {!canvasOpen && <WorkspaceView id={workspace} />}
           </main>
         </div>
