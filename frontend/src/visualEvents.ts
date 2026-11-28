@@ -1,14 +1,15 @@
 // Visual events carry data, never executable markup or action authority.
-export type Provenance = 'assistant-response' | 'measured' | 'source-record' | 'verified' | 'simulation' | 'placeholder';
+export type Provenance = 'assistant-response' | 'measured' | 'source-record' | 'verified' | 'machine-observation' | 'simulation' | 'placeholder';
 export type VisualEvent =
   | { id: string; kind: 'summary'; title: string; text: string; assistant: 'jarvis' | 'tuki'; provenance: Provenance }
+  | { id: string; kind: 'observation'; title: string; text: string; provenance: 'machine-observation' }
   | { id: string; kind: 'source'; title: string; url: string; text: string; provenance: Provenance }
   | { id: string; kind: 'comparison'; title: string; columns: string[]; rows: string[][]; provenance: Provenance }
   | { id: string; kind: 'progress'; title: string; value: number; provenance: Provenance };
 
 const text = (x: unknown, max = 5000): x is string => typeof x === 'string' && x.length > 0 && x.length <= max;
 const provenance = (x: unknown): x is Provenance =>
-  x === 'assistant-response' || x === 'measured' || x === 'source-record' || x === 'verified' || x === 'simulation' || x === 'placeholder';
+  x === 'assistant-response' || x === 'measured' || x === 'source-record' || x === 'verified' || x === 'machine-observation' || x === 'simulation' || x === 'placeholder';
 
 export function validateVisualEvent(value: unknown): VisualEvent | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -16,6 +17,8 @@ export function validateVisualEvent(value: unknown): VisualEvent | null {
   if (!text(x.id, 100) || !/^[a-zA-Z0-9_-]+$/.test(x.id) || !text(x.title, 160) || !provenance(x.provenance)) return null;
   if (x.kind === 'summary' && text(x.text) && (x.assistant === 'jarvis' || x.assistant === 'tuki'))
     return { id: x.id, kind: 'summary', title: x.title, text: x.text, assistant: x.assistant, provenance: x.provenance };
+  if (x.kind === 'observation' && x.provenance === 'machine-observation' && text(x.text))
+    return { id: x.id, kind: 'observation', title: x.title, text: x.text, provenance: x.provenance };
   if (x.kind === 'source' && text(x.text) && text(x.url, 2048)) {
     try {
       const url = new URL(x.url);
