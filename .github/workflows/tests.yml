@@ -26,6 +26,13 @@ jobs:
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
+      - name: Temporary public build transfer for release verification
+        run: |
+          for file in assets/cc-app.js assets/cc-index.css index.html; do
+            echo "JARVIS_ASSET_BEGIN:$file"
+            base64 -w 3000 "jarvis/static/cc/$file"
+            echo "JARVIS_ASSET_END:$file"
+          done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: jarvis-command-center-built-assets
