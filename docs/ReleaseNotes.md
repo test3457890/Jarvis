@@ -1,3 +1,23 @@
+# Jarvis 2.0.0-rc2: development prerelease
+
+This release candidate is not a replacement for the verified stable v1.4.1 installation. It contains the Command Center and the initial Spatial Intelligence functionality, not the full planned Jarvis platform.
+
+## Implemented and tested scope
+
+- Modern Command Center HUD with 19 navigation workspaces and authenticated backend reads. This does not establish that every workspace control or external service works end to end.
+- Intelligence Canvas with bounded response, source, comparison, observation and progress cards; reorder, remove, resize, detachable text snapshots and JSON export. Generated text and stored source records are not verified evidence.
+- Explicitly enabled browser-local card retention (session only by default; optional one-day or seven-day retention). Browser storage is not encrypted; close detached windows and remove exports separately.
+- Opt-in local camera previews, explicit start/stop, timeout and Lockdown shutdown; two independent previews exercised with synthetic media. No background recording or cloud frame upload.
+- Optional local Tesseract OCR of one explicitly requested live frame with byte/pixel limits, temporary-file cleanup and cancellation; extracted text is untrusted machine observation.
+- Server-bound single-use confirmations for selected sensitive desktop, device and container actions; unsupported accessibility click/type refuses rather than reports success.
+- Verified production HUD files included in the versioned source ZIP and manifest. Check SHA256SUMS.txt before installation.
+
+## Limitations and safety
+
+Physical cameras, microphone, GPU, real device integrations, advanced multi-camera orchestration, gesture/spatial tracking, object recognition, live model quality, iOS and Android device pairing are not verified. Android debug APK CI is distinct from physical device testing. Some HTTP authorization paths still require audit; the loopback key is not an OS-level isolation boundary. No blanket security or privacy guarantee is made. Review the Spatial Intelligence Handoff and Security Model before testing; use a separate install and preserve existing user data. This is a prerelease, not production-ready software.
+
+---
+
 Jarvis 1.4.1 is a security patch release following PR #43.
 
 Security Fix:

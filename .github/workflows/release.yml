@@ -29,4 +29,9 @@ jobs:
           if gh release view "v$version" > /dev/null 2>&1; then
             exit 0
           fi
-          gh release create "v$version" dist/* --target "$RELEASE_SHA" --title "Jarvis $version" --notes-file docs/ReleaseNotes.md
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          flags=()
+          if [[ "$version" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "v$version" dist/* --target "$RELEASE_SHA" --title "Jarvis $version" --notes-file docs/ReleaseNotes.md "${flags[@]}"
