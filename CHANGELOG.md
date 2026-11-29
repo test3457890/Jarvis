@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.0-rc2 (Development prerelease)
+
+- Added a bounded Intelligence Canvas with generated-response, source-record, measured and machine-observation provenance; opt-in browser retention, reorder, resize, detached snapshots and JSON export.
+- Added explicitly started local camera previews with synthetic dual-camera lifecycle coverage and optional bounded local Tesseract OCR.
+- Committed the verified production HUD bundle, added a build-drift gate and included the modern HUD assets in the versioned source package.
+- Advanced spatial tracking, vision models, gesture recognition, real hardware tests and the full authorization audit remain unfinished.
+
 ## Unreleased — Command Center remediation (November 28, 2026)
 
 - Corrected the modern HUD approval event and made approvals visible in every workspace.

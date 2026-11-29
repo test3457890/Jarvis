@@ -16,6 +16,9 @@ def build(output):
     paths = [ROOT / name for name in names]
     paths += sorted((ROOT / 'jarvis').glob('*.py'))
     paths += [ROOT / 'jarvis' / 'ui.html', ROOT / 'scripts' / 'benchmark.py', ROOT / 'scripts' / 'check_defender.ps1']
+    # Explicit allowlist: ship the audited browser bundle, not arbitrary build output.
+    paths += [ROOT / 'jarvis' / 'static' / 'cc' / name for name in (
+        'index.html', 'assets/cc-app.js', 'assets/cc-index.css')]
     paths += sorted((ROOT / 'docs').glob('*.md'))
     paths += sorted(p for p in (ROOT / 'docs' / 'examples').rglob('*') if p.is_file())
     paths += [ROOT / 'scripts' / 'measure_document_search.py']

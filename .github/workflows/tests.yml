@@ -138,11 +138,6 @@ jobs:
         run: python -m scripts.hud_control_audit
       - name: Audit modern Command Center and capture synthetic canvas
         run: python -m scripts.command_center_audit
-      - name: Temporary synthetic screenshot transfer
-        run: |
-          echo JARVIS_SCREENSHOT_BEGIN
-          base64 -w 3000 docs/screenshots/command-center-intelligence-canvas.png
-          echo JARVIS_SCREENSHOT_END
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: jarvis-hud-screenshots

@@ -24,6 +24,11 @@ def test_release_is_reproducible_and_contains_only_manifest_files(tmp_path):
             assert hashlib.sha256(bundle.read('Jarvis/'+name)).hexdigest()==digest
         assert 'Jarvis/docs/Coding Guide.md' in bundle.namelist()
         assert 'Jarvis/docs/screenshots/setup-wizard.png' in bundle.namelist()
+        root = Path(__file__).resolve().parents[1]
+        for name in ('index.html', 'assets/cc-app.js', 'assets/cc-index.css'):
+            relative = 'jarvis/static/cc/' + name
+            assert relative in manifest['files']
+            assert bundle.read('Jarvis/' + relative) == (root / relative).read_bytes()
         assert all('/.venv/' not in name and 'memory.db' not in name and 'secrets.bin' not in name for name in bundle.namelist())
     assert (tmp_path/'SHA256SUMS.txt').read_text().strip() == hashlib.sha256(first).hexdigest() + '  ' + archive.name
 
