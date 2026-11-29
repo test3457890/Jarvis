@@ -181,6 +181,17 @@ def run_audit() -> tuple[int, int]:
                     expect(canvas.get_by_text("Synthetic fixture only")).to_be_visible()
                     canvas.get_by_role("button", name="Move Synthetic progress earlier").click()
                     assert canvas.locator("article strong").first.inner_text() == "Synthetic progress"
+                    with page.expect_popup() as detached:
+                        canvas.get_by_role("button", name="Detach Synthetic bench note").click()
+                    popup = detached.value
+                    try:
+                        expect(popup.get_by_role("heading", name="Synthetic bench note")).to_be_visible()
+                        expect(popup.get_by_text("Synthetic fixture only")).to_be_visible()
+                        expect(popup.get_by_text("simulation", exact=True)).to_be_visible()
+                        assert popup.evaluate("window.opener === null")
+                    finally:
+                        popup.close()
+                    assert canvas.locator("article").first.evaluate("(card) => getComputedStyle(card).resize") == "both"
                     with page.expect_download() as download:
                         canvas.get_by_role("button", name="Export JSON").click()
                     assert download.value.suggested_filename == "jarvis-intelligence-canvas.json"
@@ -189,7 +200,7 @@ def run_audit() -> tuple[int, int]:
                     page.get_by_role("button", name="Intelligence Canvas").click()
                     assert page.get_by_role("region", name="Intelligence Canvas").locator("article strong").first.inner_text() == "Synthetic progress"
                     page.get_by_role("button", name="Workspaces").click()
-                check("Intelligence Canvas restores, reorders and exports synthetic cards", verify_canvas)
+                check("Intelligence Canvas restores, reorders, detaches, resizes and exports synthetic cards", verify_canvas)
 
                 def verify_live_visual_results():
                     page.get_by_role("button", name="Intelligence Canvas").click()
