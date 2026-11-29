@@ -1,16 +1,20 @@
-Jarvis 2.0.0-rc1 (Release Candidate on `feature/jarvis-next-phase` — `v1.4.1` remains the published stable release until PR review and final CI pass).
+# Jarvis 2.0.0-rc2: development prerelease
 
-Highlights:
-- **Live System Vitals & Dedicated Workspaces**: Real-time CPU, RAM, NVIDIA GPU/VRAM/temperature, disk, battery, network throughput, SVG sparklines, top 8 processes (`jarvis/telemetry.py`), and dedicated Console, Vitals, Audit, Repair, Runs, Professional, and Settings workspaces preserving all 6 legacy themes and 3 views.
-- **9+ AI Providers, Capabilities & Local Failover**: Ollama, LM Studio, local OpenAI-compatible, OpenAI, Anthropic, Google Gemini, NVIDIA NIM, OpenRouter, Groq, and Custom HTTPS OpenAI-compatible (`jarvis/providers.py`, `jarvis/cloudprovider.py`) with `privacy_mode`, capability awareness, USD cost estimation, controlled local failover (zero silent cloud fallback), and policy-enforced audited Fast-Path (`jarvis/fastpath.py`).
-- **T0–T3 Security, Dry-Run, Stale-Target Guard, Undo Journal & Rust Core**: Explicit T0–T3 risk tiers, `dry_run()` inspector, file `stat()` stale-target blocking, unified Undo Journal, secret redaction (`jarvis/secure.py`), and expanded Rust `jarvis-core` sensitive-path & shell risk verification (`5/5` tests).
-- **Background Tasks, Monitors & Macros**: SQLite checkpointed background tasks with startup crash recovery, bounded parallel T0 execution, wired outcome verification (`jarvis/bgtasks.py`), telemetry Condition Monitors (`jarvis/monitors.py`), policy-enforced Macros (`jarvis/macros.py`), and reviewable memory extraction (`jarvis/memextract.py`).
-- **Desktop, Route-Guarded Playwright & Native Shell**: Win32 window controls & safe hotkey policy (`jarvis/desktop.py`), redacted Clipboard History (`jarvis/clipboard.py`), route-guarded Playwright Chromium session blocking subresource/redirect SSRF (`jarvis/browser_auto.py`), Windows System Tray (`jarvis/tray.py`), global hotkeys & Emergency Kill Switch (`jarvis/hotkeys.py`), and optional `pywebview` `--native` / `--floating` desktop shell (`jarvis/native_shell.py`).
-- **Voice Pipeline Integration**: `EchoGuard` acoustic self-echo suppression + spoken barge-in (`"Jarvis stop"`) and `stream_sentences()` chunker wired directly into `App` (`jarvis/__main__.py`, `jarvis/voice_profile.py`), plus strictly non-authentication voice enrollment and injection-screened standing instructions.
-- **External Connectors, Professional/Finance & Geospatial 3D Globe**: OAuth 2.0 PKCE exchange/refresh and official API operations (`jarvis/service_adapters.py`), pure-stdlib hardened `.xlsx`/CSV variance comparator, doc diff, UAT & case tracker, fail-closed local finance analytics (`jarvis/pro_workspace.py`), and interactive offline 3D orthographic globe + SAR grid planner (`jarvis/geospatial.py`).
-- **Opt-In Mobile Companion**: Hardened pairing (disabled by default, 120s single-use code, 5/300s rate limit, SHA-256 hashed tokens with TTL, revocation, T0 read-only allowlist) paired with the Kotlin + Jetpack Compose Android app (`mobile/android/`, AndroidX enabled, cleartext restricted to loopback dev, `EncryptedSharedPreferences`) and pinned-SHA GitHub Actions APK CI workflow.
+This release candidate is not a replacement for the verified stable v1.4.1 installation. It contains the Command Center and the initial Spatial Intelligence functionality, not the full planned Jarvis platform.
 
-See `docs/Feature Completion Audit.md`, `docs/Development Tracker.md`, and `docs/Reference Comparison and Inventory.md` for full honest verification status.
+## Implemented and tested scope
+
+- Modern Command Center HUD with 19 navigation workspaces and authenticated backend reads. This does not establish that every workspace control or external service works end to end.
+- Intelligence Canvas with bounded response, source, comparison, observation and progress cards; reorder, remove, resize, detachable text snapshots and JSON export. Generated text and stored source records are not verified evidence.
+- Explicitly enabled browser-local card retention (session only by default; optional one-day or seven-day retention). Browser storage is not encrypted; close detached windows and remove exports separately.
+- Opt-in local camera previews, explicit start/stop, timeout and Lockdown shutdown; two independent previews exercised with synthetic media. No background recording or cloud frame upload.
+- Optional local Tesseract OCR of one explicitly requested live frame with byte/pixel limits, temporary-file cleanup and cancellation; extracted text is untrusted machine observation.
+- Server-bound single-use confirmations for selected sensitive desktop, device and container actions; unsupported accessibility click/type refuses rather than reports success.
+- Verified production HUD files included in the versioned source ZIP and manifest. Check SHA256SUMS.txt before installation.
+
+## Limitations and safety
+
+Physical cameras, microphone, GPU, real device integrations, advanced multi-camera orchestration, gesture/spatial tracking, object recognition, live model quality, iOS and Android device pairing are not verified. Android debug APK CI is distinct from physical device testing. Some HTTP authorization paths still require audit; the loopback key is not an OS-level isolation boundary. No blanket security or privacy guarantee is made. Review the Spatial Intelligence Handoff and Security Model before testing; use a separate install and preserve existing user data. This is a prerelease, not production-ready software.
 
 ---
 
