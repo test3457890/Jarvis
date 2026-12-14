@@ -707,3 +707,7 @@ Jarvis runs as one Python process on your PC. What exists:
 
 Planned, not implemented: code signing, an MSI or MSIX installer, Windows Recycle Bin integration,
 and spoken interruption while Jarvis is speaking.
+
+## Contributors
+
+- Caleb Smith — contributor
