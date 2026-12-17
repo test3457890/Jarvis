@@ -84,3 +84,9 @@ This section supersedes older branch and test-count statements below. Earlier ph
 2. **Physical Audio, Voice & Local Ollama Benchmarks:** Run `python -m jarvis voice-check`, verify real mic/speaker I/O, and capture 8 GB RAM + GPU timings for standard and `--coding` profiles.
 3. **Live Desktop Opensky & Docker Daemon Check:** With `opensky` installed on `PATH` and Docker Desktop running, verify one live dry-run + live approved Opensky step on Filmora/Premiere/OpenShot and one live approved `python:3.12-slim` container run.
 4. **Live External Credentials & Release Signing:** Test real OAuth/API keys (Google Workspace, M365, GitHub, Home Assistant), Android companion live pairing, and Authenticode code signing / MSIX packaging.
+
+### Planned 4-Assistant Lineup (Future Phase)
+- **Jarvis:** Everyday assistant and local Command Center orchestrator.
+- **TUKI:** Technical, coding, math, and source-backed fact-checking specialist.
+- **Safety (`jarvis/safety_guardrail.py`):** Independent owner-only Safety Guardrail AI auditing Jarvis self-improvements (low-risk auto-apply with instant rollback; severe escalation to owner; immutable security core enforced in code).
+- **Scrooge (Planned, not yet built):** Dedicated local Ollama model for market trend synthesis, news/order-flow analysis, and paper-trading simulations, strictly gated by `jarvis/domains.py` so real-money brokerage execution remains disabled by default until explicitly audited and approved.
