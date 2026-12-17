@@ -51,3 +51,7 @@ flowchart LR
 
 6. **Finance & Health Boundaries (`domains.py`)**
    - Protected domain guards keep finance and health integrations disabled by default and prohibit write operations in this release.
+
+7. **Arbiter Hub Bridge & Video MCP Integration (`arbiter_bridge.py`, `/api/arbiter`, `#arbiter-panel`)**
+   - Connects Jarvis's `127.0.0.1` Command Center HUD to a local Arbiter data directory so the operator can inspect enrolled nodes (public key prefixes only, never private keys), verify Arbiter's SHA-256 hash-chained audit logs, approve or deny pending Arbiter/Opensky/Video actions, toggle Arbiter's `KILL` switch (which also triggers Jarvis `stop()`), and register the shared `arbiter-video-mcp` stdio server (disabled until explicitly approved).
+   - Approvals and unfreeze actions are blocked whenever Jarvis Lockdown or the Arbiter `KILL` switch is active.

@@ -1442,6 +1442,51 @@ class App:
             })
         return {"count": len(tools), "tools": tools}
 
+    def arbiter_operation(self, data=None):
+        """Arbiter hub bridge: status, hash-chained audit logs, approvals, kill switch, and Video MCP."""
+        from . import arbiter_bridge
+        with self._settings_lock:
+            if data is None:
+                return arbiter_bridge.workspace_state(self.cfg)
+            action = str(data.get("action") or "").strip().lower()
+            if action == "set_dir":
+                arbiter_bridge.set_data_dir(self.cfg, str(data.get("path") or ""))
+                return arbiter_bridge.workspace_state(self.cfg)
+            if action == "kill":
+                res = arbiter_bridge.set_kill_switch(self.cfg, True)
+                try:
+                    self.stop()
+                except Exception:
+                    pass
+                return {**arbiter_bridge.workspace_state(self.cfg), "kill_result": res}
+            if action == "unkill":
+                res = arbiter_bridge.set_kill_switch(self.cfg, False)
+                return {**arbiter_bridge.workspace_state(self.cfg), "kill_result": res}
+            if action in ("approve", "deny"):
+                req_id = str(data.get("id") or "").strip()
+                item = arbiter_bridge.decide_approval(self.cfg, req_id, approve=(action == "approve"))
+                return {**arbiter_bridge.workspace_state(self.cfg), "decided": item}
+            if action == "enqueue":
+                data_dir = arbiter_bridge.resolve_data_dir(self.cfg)
+                if data_dir is None:
+                    raise ValueError("Configure the Arbiter data folder first.")
+                item = arbiter_bridge.enqueue_approval(
+                    data_dir,
+                    source=str(data.get("source") or "jarvis-hud"),
+                    action=str(data.get("req_action") or ""),
+                    summary=str(data.get("summary") or ""),
+                    target=str(data.get("target") or ""),
+                    risk=str(data.get("risk") or "low"),
+                    steps=data.get("steps") if isinstance(data.get("steps"), list) else [],
+                )
+                return {**arbiter_bridge.workspace_state(self.cfg), "queued": item}
+            if action == "register_video_mcp":
+                reg = arbiter_bridge.register_video_mcp_server(
+                    self.cfg, str(data.get("script_path") or "")
+                )
+                return {**arbiter_bridge.workspace_state(self.cfg), "registration": reg}
+            raise ValueError("Choose set_dir, kill, unkill, approve, deny, enqueue, or register_video_mcp.")
+
     def confirm(self, yes: bool, expected_id: str):
         with self._sensitive_lock:
             pending = self._sensitive_pending

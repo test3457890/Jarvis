@@ -425,7 +425,7 @@
       <button type="button" data-panel="pro-geo-panel">Pro &amp; Geospatial</button><button type="button" data-panel="planner">Plan</button>
       <button type="button" data-panel="knowledge">Research</button><button type="button" data-panel="workflows">Workflows</button>
       <button type="button" data-panel="connections-panel">Connections</button><button type="button" data-panel="sentinel-panel">Sentinel</button>
-      <button type="button" data-panel="setup-panel">Setup</button>
+      <button type="button" data-panel="arbiter-panel">Arbiter</button><button type="button" data-panel="setup-panel">Setup</button>
     </nav>
     <div class="chat-tools">
       <span id="activity" role="status"></span>
@@ -802,6 +802,33 @@
       </form>
       <div id="mcp-status" role="status" class="hint"></div>
       <div id="mcp-list" class="hint"></div>
+    </details>
+    <details id="arbiter-panel" name="assistant-tools">
+      <summary>Arbiter hub, Opensky &amp; Video Connector</summary>
+      <p class="hint">Visual control center for Arbiter signed routing, Opensky desktop automation approvals, hash-chained audit logs, and the shared low-token Video MCP connector. Nothing executes without local approval.</p>
+      <div class="memory-actions" style="margin-bottom:8px;flex-wrap:wrap;gap:6px">
+        <button id="arbiter-refresh" type="button">Refresh Arbiter</button>
+        <button id="arbiter-kill-btn" type="button">Freeze Hub (KILL)</button>
+        <button id="arbiter-unkill-btn" type="button">Unfreeze Hub</button>
+      </div>
+      <div id="arbiter-status" role="status" class="hint"></div>
+      <form id="arbiter-dir-form" style="margin-top:8px">
+        <label>Arbiter data folder<input id="arbiter-dir-input" maxlength="500" placeholder="C:\Path\to\arbiter\data" required></label>
+        <button type="submit">Connect folder</button>
+      </form>
+      <h4 style="margin:12px 0 4px">Pending Approvals (Arbiter / Opensky / Video)</h4>
+      <div id="arbiter-approvals-list" class="hint"></div>
+      <h4 style="margin:12px 0 4px">Enrolled Nodes</h4>
+      <div id="arbiter-nodes-list" class="hint"></div>
+      <h4 style="margin:12px 0 4px">Hash-Chained Audit Log</h4>
+      <div id="arbiter-audit-summary" class="hint"></div>
+      <div id="arbiter-audit-list" class="hint"></div>
+      <h4 style="margin:12px 0 4px">Shared Video &amp; Filmora MCP Connector</h4>
+      <div id="arbiter-video-mcp-status" class="hint"></div>
+      <form id="arbiter-video-mcp-form" style="margin-top:6px">
+        <label>Video MCP server.py path<input id="arbiter-video-mcp-path" maxlength="500" placeholder="C:\Path\to\arbiter-video-mcp\src\arbiter_video_mcp\server.py" required></label>
+        <button type="submit">Register Video MCP (disabled)</button>
+      </form>
     </details>
     <details id="activity-timeline" name="assistant-tools">
       <summary>Activity timeline</summary>
@@ -2263,6 +2290,118 @@ $('mcp-add-form').onsubmit = async event => {
     loadMcpServers();
   } catch (error) { $('mcp-status').textContent = error.message || 'Could not register MCP server.'; }
 };
+function renderArbiterState(data) {
+  if (!data || data.error) {
+    $('arbiter-status').textContent = (data && data.error) || 'Could not load Arbiter status.';
+    return;
+  }
+  if (data.data_dir) $('arbiter-dir-input').value = data.data_dir;
+  const killLabel = data.killed ? 'FROZEN (KILL ACTIVE)' : 'Active';
+  const lockLabel = data.lockdown ? ' · Jarvis Lockdown ON' : '';
+  $('arbiter-status').textContent = data.configured
+    ? `Status: ${killLabel}${lockLabel} · Folder: ${data.data_dir} · Nodes: ${(data.nodes || []).length} · Pending approvals: ${data.pending_count || 0}`
+    : 'Arbiter data folder not configured yet. Enter your local Arbiter data folder below to connect.';
+  $('arbiter-kill-btn').disabled = !data.configured || !!data.killed;
+  $('arbiter-unkill-btn').disabled = !data.configured || !data.killed || !!data.lockdown;
+
+  const appList = $('arbiter-approvals-list');
+  appList.replaceChildren();
+  const approvals = data.approvals || [];
+  if (!approvals.length) {
+    appList.textContent = 'No approval requests yet.';
+  } else {
+    for (const item of approvals) {
+      const row = el('div', 'memory-row');
+      const stepCount = Array.isArray(item.steps) ? item.steps.length : 0;
+      const meta = `[${item.status.toUpperCase()}] ${item.action} (${item.risk} risk · ${item.source}${item.target ? ' -> ' + item.target : ''})${stepCount ? ' · ' + stepCount + ' steps' : ''}`;
+      const info = el('div', '');
+      info.appendChild(el('div', '', meta));
+      info.appendChild(el('div', 'hint', item.summary || ''));
+      row.appendChild(info);
+      if (item.status === 'pending') {
+        const actions = el('div', 'memory-actions');
+        const okBtn = el('button', '', 'Approve'); okBtn.type = 'button';
+        okBtn.disabled = !!data.killed || !!data.lockdown;
+        okBtn.onclick = async () => {
+          const r = await api('/api/arbiter', {action:'approve', id:item.id});
+          renderArbiterState(r);
+        };
+        const noBtn = el('button', '', 'Deny'); noBtn.type = 'button';
+        noBtn.onclick = async () => {
+          const r = await api('/api/arbiter', {action:'deny', id:item.id});
+          renderArbiterState(r);
+        };
+        actions.append(okBtn, noBtn);
+        row.appendChild(actions);
+      }
+      appList.appendChild(row);
+    }
+  }
+
+  const nodeList = $('arbiter-nodes-list');
+  nodeList.replaceChildren();
+  const nodes = data.nodes || [];
+  if (!nodes.length) {
+    nodeList.textContent = 'No enrolled nodes found in keys.json.';
+  } else {
+    for (const n of nodes) {
+      const row = el('div', 'memory-row');
+      row.appendChild(el('span', '', `${n.id} · role: ${n.role} · key: ${n.public_prefix || 'none'}`));
+      nodeList.appendChild(row);
+    }
+  }
+
+  const hubLog = data.hub_log || {};
+  const actLog = data.action_log || {};
+  $('arbiter-audit-summary').textContent =
+    `Hub log: ${hubLog.verified ? 'VERIFIED' : (hubLog.reason || 'unverified')} (${hubLog.total_lines || 0} lines) · ` +
+    `Action log: ${actLog.verified ? 'VERIFIED' : (actLog.reason || 'unverified')} (${actLog.total_lines || 0} lines)`;
+  const auditList = $('arbiter-audit-list');
+  auditList.replaceChildren();
+  const combined = [...(actLog.events || []), ...(hubLog.events || [])].slice(0, 12);
+  if (!combined.length) {
+    auditList.textContent = 'No audit events recorded yet.';
+  } else {
+    for (const ev of combined) {
+      const row = el('div', 'memory-row');
+      const detail = ev.event || {};
+      const label = `#${ev.seq} ${ev.ts || ''} · ${detail.event || 'event'}${detail.action ? ' (' + detail.action + ')' : ''}${detail.approval ? ' · approval: ' + detail.approval : ''}${detail.reason ? ' · ' + detail.reason : ''}`;
+      row.appendChild(el('span', '', label));
+      auditList.appendChild(row);
+    }
+  }
+
+  const vmcp = data.video_mcp;
+  $('arbiter-video-mcp-status').textContent = vmcp
+    ? `Registered: ${vmcp.name} (${vmcp.enabled ? 'Enabled' : 'Disabled - approve in Sentinel -> MCP servers'})`
+    : 'Not registered yet. Register below to share low-token Video/Filmora tools with Jarvis.';
+}
+async function loadArbiterPanel() {
+  try {
+    renderArbiterState(await api('/api/arbiter'));
+  } catch (error) {
+    $('arbiter-status').textContent = error.message || 'Could not load Arbiter status.';
+  }
+}
+$('arbiter-refresh').onclick = loadArbiterPanel;
+$('arbiter-kill-btn').onclick = async () => {
+  renderArbiterState(await api('/api/arbiter', {action:'kill'}));
+};
+$('arbiter-unkill-btn').onclick = async () => {
+  if (!window.confirm('Unfreeze Arbiter hub and allow messages/approvals again?')) return;
+  renderArbiterState(await api('/api/arbiter', {action:'unkill'}));
+};
+$('arbiter-dir-form').onsubmit = async event => {
+  event.preventDefault();
+  renderArbiterState(await api('/api/arbiter', {action:'set_dir', path:$('arbiter-dir-input').value.trim()}));
+};
+$('arbiter-video-mcp-form').onsubmit = async event => {
+  event.preventDefault();
+  const res = await api('/api/arbiter', {action:'register_video_mcp', script_path:$('arbiter-video-mcp-path').value.trim()});
+  renderArbiterState(res);
+  loadMcpServers();
+};
+$('arbiter-panel').addEventListener('toggle', () => { if ($('arbiter-panel').open) loadArbiterPanel(); });
 function renderFeedSubscriptions(feeds) {
   $('feed-sub-list').replaceChildren();
   if (!feeds.length) { $('feed-sub-list').textContent = 'No saved feed subscriptions.'; return; }
