@@ -270,6 +270,8 @@ def serve(app, port: int):
                 self._json(app.catalogue_operation())
             elif self.path == "/api/tools/catalogue":
                 self._json(app.tools_catalogue_operation())
+            elif self.path == "/api/arbiter":
+                self._json(app.arbiter_operation())
             else:
                 self._json({"error": "not found"}, 404)
 
@@ -401,7 +403,7 @@ def serve(app, port: int):
                                "/api/providers", "/api/tools/dry-run", "/api/bgtasks", "/api/monitors", "/api/macros", "/api/daily-summary",
                                "/api/pro", "/api/companion", "/api/geospatial", "/api/voice-studio",
                                "/api/uia", "/api/smarthome", "/api/vision/ocr", "/api/sentinel-ops", "/api/containers",
-                               "/api/coop-agents", "/api/office", "/api/catalogue"):
+                               "/api/coop-agents", "/api/office", "/api/catalogue", "/api/arbiter"):
                 try:
                     ops = {
                         "/api/mcp": app.mcp_operation,
@@ -427,6 +429,7 @@ def serve(app, port: int):
                         "/api/coop-agents": app.coop_agents_operation,
                         "/api/office": app.office_operation,
                         "/api/catalogue": app.catalogue_operation,
+                        "/api/arbiter": app.arbiter_operation,
                     }
                     result = ops[self.path](data)
                 except (ValueError, TypeError, OSError, PermissionError) as error:

@@ -65,6 +65,7 @@ image is a browser-generated test frame, not an example of real screen recogniti
 - Calls and texts go through Windows Phone Link on your own phone. Jarvis can write
   talking points before a call.
 - Contacts, so "text Mom" just works.
+- **Arbiter Command Center Bridge (`jarvis/arbiter_bridge.py`, `/api/arbiter`):** Connects the Jarvis HUD (`Arbiter` tab) to a local [Arbiter](https://github.com/test3457890/arbiter) hub data directory to inspect enrolled nodes, verify SHA-256 hash-chained audit logs, review and approve/deny pending Arbiter/Opensky/Video requests, toggle Arbiter's `KILL` switch alongside Jarvis `Stop`, and register the shared low-token `arbiter-video-mcp` server (disabled until explicitly approved). Verified by `tests/test_arbiter_bridge.py`.
 
 **Codes**
 - Writes and fixes source files in `Documents\Jarvis Code` using a local Ollama coding model.
