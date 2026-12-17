@@ -11,6 +11,7 @@ Security & Safety Architecture:
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import threading
 import time
@@ -26,6 +27,20 @@ _SENSITIVE_CONTROL_TOKENS = (
     "user account control", "allow this app", "administrator", "sign in",
     "windows security", "credential", "smartscreen",
 )
+
+OPENSKY_ALLOWED_APPS = frozenset({
+    "wondershare filmora",
+    "filmora",
+    "adobe premiere pro",
+    "premiere pro",
+    "davinci resolve",
+    "openshot",
+    "kdenlive",
+    "gns3",
+})
+OPENSKY_MAX_STEPS = 10
+OPENSKY_MIN_DELAY_MS = 250
+OPENSKY_VALID_OPS = frozenset({"focus_window", "click_target", "send_hotkey", "type_text", "capture_state"})
 
 
 def cancel_active() -> dict:
@@ -218,6 +233,12 @@ def workspace_state() -> dict:
         "windows": desktop.list_windows(30),
         "apps": discover_applications(30),
         "progress": task_progress(),
+        "opensky": {
+            "installed": bool(shutil.which("opensky")),
+            "allowed_apps": sorted(OPENSKY_ALLOWED_APPS),
+            "max_steps": OPENSKY_MAX_STEPS,
+            "min_step_delay_ms": OPENSKY_MIN_DELAY_MS,
+        },
         "safety_policy": {
             "accessibility_first": True,
             "password_automation": "blocked",
@@ -225,3 +246,131 @@ def workspace_state() -> dict:
             "approval_required": True,
         },
     }
+
+
+def preview_opensky_plan(
+    app: str,
+    steps: list[dict],
+    *,
+    dry_run: bool = True,
+    step_delay_ms: int = 500,
+) -> dict:
+    """Validate and preview a bounded, paced Opensky plan for Jarvis Computer Control."""
+    app_clean = str(app or "").strip()
+    if not app_clean:
+        raise ValueError("Target application name is required.")
+    blocked, reason = is_sensitive_control(app_clean, "opensky_app")
+    if blocked:
+        return {"ok": False, "blocked": True, "reason": reason, "app": app_clean, "steps": []}
+    if app_clean.lower() not in OPENSKY_ALLOWED_APPS:
+        return {
+            "ok": False,
+            "blocked": True,
+            "reason": f"Target app '{app_clean}' is not in the Opensky allowlist.",
+            "app": app_clean,
+            "steps": [],
+        }
+    if not isinstance(steps, list) or not (1 <= len(steps) <= OPENSKY_MAX_STEPS):
+        raise ValueError(f"Provide between 1 and {OPENSKY_MAX_STEPS} Opensky steps.")
+    delay = max(OPENSKY_MIN_DELAY_MS, min(int(step_delay_ms), 10_000))
+    clean_steps = []
+    for idx, raw in enumerate(steps, start=1):
+        if not isinstance(raw, dict):
+            raise ValueError(f"Step {idx} must be a JSON object.")
+        op = str(raw.get("op") or "").strip().lower()
+        target = str(raw.get("target") or "").strip()[:160]
+        value = str(raw.get("value") or "").strip()[:200]
+        if op not in OPENSKY_VALID_OPS:
+            raise ValueError(f"Step {idx}: unsupported Opensky op '{op}'.")
+        if any(ord(c) < 32 for c in target + value):
+            raise ValueError(f"Step {idx}: control characters are not allowed.")
+        sb, sr = is_sensitive_control(target, op)
+        if sb:
+            return {"ok": False, "blocked": True, "reason": f"Step {idx}: {sr}", "app": app_clean, "steps": []}
+        if op == "send_hotkey":
+            try:
+                desktop.validate_hotkey(value)
+            except Exception as exc:
+                return {"ok": False, "blocked": True, "reason": f"Step {idx}: {exc}", "app": app_clean, "steps": []}
+        if op == "click_target" and not target:
+            raise ValueError(f"Step {idx}: click_target requires a named target.")
+        if op == "type_text" and not value:
+            raise ValueError(f"Step {idx}: type_text requires non-empty value.")
+        clean_steps.append({"index": idx, "op": op, "target": target, "value": value})
+
+    return {
+        "ok": True,
+        "blocked": False,
+        "app": app_clean,
+        "dry_run": bool(dry_run),
+        "step_delay_ms": delay,
+        "steps": clean_steps,
+        "requires_approval": True,
+        "reason": "Validated bounded Opensky plan ready for approval.",
+    }
+
+
+def execute_opensky_plan(
+    cfg: dict,
+    app: str,
+    steps: list[dict],
+    *,
+    dry_run: bool = True,
+    step_delay_ms: int = 500,
+    approved: bool = False,
+    runner=None,
+    sleep_fn=time.sleep,
+) -> dict:
+    """Execute or dry-run a validated Opensky plan with Lockdown, pacing, and emergency cancel guards."""
+    if cfg.get("lockdown"):
+        raise PermissionError("Opensky automation is blocked while Lockdown is active.")
+    if not approved:
+        raise PermissionError("Explicit server-side approval is required before running Opensky.")
+    plan = preview_opensky_plan(app, steps, dry_run=dry_run, step_delay_ms=step_delay_ms)
+    if plan["blocked"]:
+        secure.audit("uia_opensky_blocked", {"app": app[:80], "reason": plan["reason"][:120]})
+        raise PermissionError(plan["reason"])
+
+    if plan["dry_run"]:
+        secure.audit("uia_opensky_dry_run", {"app": plan["app"][:80], "steps": len(plan["steps"])})
+        return {"ok": True, "mode": "dry_run", "app": plan["app"], "steps": plan["steps"]}
+
+    def _default_runner(target_app: str, step: dict) -> str:
+        exe = shutil.which("opensky")
+        if not exe:
+            raise RuntimeError(
+                "opensky executable not found on PATH; install Opensky or use dry_run=true to preview."
+            )
+        payload = json.dumps({"app": target_app, "op": step["op"], "target": step["target"], "value": step["value"]})
+        proc = subprocess.run(
+            [exe, "step", "--json", payload],
+            capture_output=True, text=True, timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if proc.returncode != 0:
+            err = (proc.stderr or "").strip()[:160]
+            raise RuntimeError(f"opensky step '{step['op']}' failed: {err or proc.returncode}")
+        return (proc.stdout or "").strip() or f"executed {step['op']}"
+
+    exec_step = runner or _default_runner
+    _CANCEL_EVENT.clear()
+    results = []
+    with _TASK_LOCK:
+        _ACTIVE_TASK.update({"running": True, "step": f"Running Opensky on {plan['app']}", "progress": 10, "started_at": time.time()})
+    try:
+        total = len(plan["steps"])
+        for idx, step in enumerate(plan["steps"], start=1):
+            if _CANCEL_EVENT.is_set():
+                secure.audit("uia_opensky_cancelled", {"app": plan["app"][:80], "completed": len(results)})
+                return {"ok": False, "mode": "live", "halted": True, "reason": "Cancelled by user.", "results": results}
+            out = exec_step(plan["app"], step)
+            results.append({"index": idx, "op": step["op"], "target": step["target"], "output": out})
+            with _TASK_LOCK:
+                _ACTIVE_TASK["progress"] = int((idx / total) * 100)
+            if idx < total:
+                sleep_fn(plan["step_delay_ms"] / 1000.0)
+        secure.audit("uia_opensky_executed", {"app": plan["app"][:80], "steps": len(results)})
+        return {"ok": True, "mode": "live", "halted": False, "app": plan["app"], "results": results}
+    finally:
+        with _TASK_LOCK:
+            _ACTIVE_TASK["running"] = False

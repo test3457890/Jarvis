@@ -187,6 +187,59 @@ def emergency_kill_container(cfg: dict, container_id: str, *, approved: bool = F
     return {"ok": True, "killed": cid}
 
 
+def run_hardened_container(
+    cfg: dict,
+    image: str,
+    command: list[str],
+    *,
+    name: str = "",
+    workspace_mount: str | Path | None = None,
+    allowed_root: str | Path | None = None,
+    read_only_mount: bool = True,
+    memory_mb: int = 512,
+    cpus: float = 1.0,
+    pids_limit: int = 128,
+    timeout_s: int = 30,
+    approved: bool = False,
+) -> dict:
+    """Run a hardened, network-disabled, read-only container after explicit approval."""
+    if cfg.get("lockdown"):
+        raise PermissionError("Container actions are blocked during Lockdown.")
+    if not approved:
+        raise PermissionError("Explicit server-side approval is required to run a container.")
+    argv = build_hardened_run_args(
+        image,
+        command,
+        name=name,
+        workspace_mount=workspace_mount,
+        allowed_root=allowed_root,
+        read_only_mount=read_only_mount,
+        memory_mb=memory_mb,
+        cpus=cpus,
+        pids_limit=pids_limit,
+        allow_network=False,
+    )
+    st = docker_available()
+    if not st["daemon_running"]:
+        raise RuntimeError(st["reason"])
+    bounded_timeout = max(5, min(int(timeout_s), 120))
+    proc = subprocess.run(
+        argv,
+        capture_output=True,
+        text=True,
+        timeout=bounded_timeout,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    secure.audit("container_run_executed", {"image": str(image)[:80], "returncode": proc.returncode})
+    return {
+        "ok": proc.returncode == 0,
+        "returncode": proc.returncode,
+        "stdout": (proc.stdout or "")[:32_000],
+        "stderr": (proc.stderr or "")[:8_000],
+        "argv": argv,
+    }
+
+
 def workspace_state() -> dict:
     st = docker_available()
     container_rows = []

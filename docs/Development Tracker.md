@@ -69,3 +69,18 @@ This section supersedes older branch and test-count statements below. Earlier ph
 - **Live External Connectors:** Google Cloud & Azure OAuth Client IDs, Discord/Slack/Telegram Bot tokens, GitHub PAT, Home Assistant URL + token, Brave Search API key.
 - **Physical Audio / Local Inference Hardware:** Ollama + local models for live 8 GB & RTX GPU benchmarks; physical microphone/speaker `voice-check` + optional British SAPI/Piper voice pack; optional `pywebview` install for native desktop window mode; Authenticode code-signing certificate for signed Windows releases.
 - **GitHub Push / PR Creation:** Local commits are cleanly staged on `feature/jarvis-next-phase`; `gh` CLI is not authenticated in this environment so pushing and opening PRs requires GitHub authentication.
+
+---
+
+## 4. Backend Completion & Claude On-Device Handoff (December 2026)
+
+### Completed & Automated-Test Verified
+- **Arbiter Command Center Bridge (`jarvis/arbiter_bridge.py`, `/api/arbiter`, `#arbiter-panel`):** Integrated into `main` (PR #49). Connects Jarvis HUD to Arbiter's enrolled nodes, SHA-256 hash-chained audit logs, approval queue, `KILL` switch, and `arbiter-video-mcp` registration.
+- **Hardened Docker Run (`jarvis/containers.py`, `/api/containers` `action: "run"`):** Added `run_hardened_container()` enforcing `--rm`, `--pull=never`, `--read-only`, `--user 65534:65534`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `--network=none`, bounded output, Lockdown block, and 60-second server-side confirmation via `_queue_sensitive_action()`.
+- **Native Jarvis Opensky Integration (`jarvis/uia_control.py`, `/api/uia` `opensky_preview` / `opensky_execute`):** Added bounded, paced Opensky desktop automation support for allowlisted apps (`Wondershare Filmora`, `Adobe Premiere Pro`, `DaVinci Resolve`, `OpenShot`, `Kdenlive`, `GNS3`) with sensitive-control/hotkey blocking, `dry_run=True` default, minimum 250 ms pacing, mid-run `cancel_active()` halt, Lockdown block, and 60-second server-side confirmation (`tests/test_jarvis_hardening_opensky.py`).
+
+### Remaining On-Device Verification for Claude
+1. **Visual 19-Workspace HUD Audit:** Launch Jarvis live on Windows and click through all 19 Command Center workspaces plus `#arbiter-panel` to verify live rendering, 200% zoom, and keyboard/screen-reader navigation.
+2. **Physical Audio, Voice & Local Ollama Benchmarks:** Run `python -m jarvis voice-check`, verify real mic/speaker I/O, and capture 8 GB RAM + GPU timings for standard and `--coding` profiles.
+3. **Live Desktop Opensky & Docker Daemon Check:** With `opensky` installed on `PATH` and Docker Desktop running, verify one live dry-run + live approved Opensky step on Filmora/Premiere/OpenShot and one live approved `python:3.12-slim` container run.
+4. **Live External Credentials & Release Signing:** Test real OAuth/API keys (Google Workspace, M365, GitHub, Home Assistant), Android companion live pairing, and Authenticode code signing / MSIX packaging.
