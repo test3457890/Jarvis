@@ -1527,6 +1527,59 @@ class App:
                 return {**arbiter_bridge.workspace_state(self.cfg), "registration": reg}
             raise ValueError("Choose set_dir, kill, unkill, approve, deny, enqueue, or register_video_mcp.")
 
+    def guardrail_operation(self, data=None):
+        """Independent Safety Guardrail AI & Self-Improvement Gate."""
+        from . import safety_guardrail
+        state_dir = Path(config.APP_DIR) / "guardrail"
+        repo_root = Path(__file__).resolve().parents[1]
+        if data is None:
+            return safety_guardrail.workspace_state(state_dir)
+        action = str(data.get("action") or "").strip().lower()
+        if action == "propose":
+            return safety_guardrail.create_and_review_proposal(
+                state_dir,
+                title=str(data.get("title") or ""),
+                rel_path=str(data.get("path") or ""),
+                proposed_content=str(data.get("content") or ""),
+                rationale=str(data.get("rationale") or ""),
+                guardrail_model=str(self.cfg.get("guardrail_model") or ""),
+            )
+        if action == "apply":
+            if self.cfg.get("lockdown"):
+                raise PermissionError("Self-improvement apply is blocked during Lockdown.")
+            prop_id = str(data.get("id") or "").strip()
+            return self._queue_sensitive_action(
+                f"Apply Guardrail-approved self-improvement {prop_id}",
+                lambda: safety_guardrail.apply_approved_proposal(
+                    self.cfg, repo_root, state_dir, prop_id, approved=True
+                ),
+            )
+        if action == "rollback":
+            prop_id = str(data.get("id") or "").strip()
+            return safety_guardrail.rollback_proposal(repo_root, state_dir, prop_id)
+        raise ValueError("Choose propose, apply, or rollback.")
+
+    def bargein_operation(self, data=None):
+        """100% on-device natural voice cadence and interruptible barge-in controller."""
+        from . import voice_bargein
+        if not hasattr(self, "_bargein"):
+            self._bargein = voice_bargein.BargeInController(
+                cadence=str(self.cfg.get("voice_cadence") or "natural")
+            )
+        if data is None:
+            return self._bargein.status()
+        action = str(data.get("action") or "").strip().lower()
+        if action == "interrupt":
+            self._bargein.manual_interrupt()
+            return self._bargein.status()
+        if action == "cadence":
+            name = str(data.get("cadence") or "natural")
+            self._bargein.cadence = voice_bargein.natural_cadence_profile(name)
+            return self._bargein.status()
+        if action == "preview_chunks":
+            return {"chunks": voice_bargein.split_natural_chunks(str(data.get("text") or ""))}
+        raise ValueError("Choose interrupt, cadence, or preview_chunks.")
+
     def confirm(self, yes: bool, expected_id: str):
         with self._sensitive_lock:
             pending = self._sensitive_pending
