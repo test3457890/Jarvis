@@ -1583,6 +1583,52 @@ class App:
             return {"chunks": voice_bargein.split_natural_chunks(str(data.get("text") or ""))}
         raise ValueError("Choose interrupt, cadence, or preview_chunks.")
 
+    def mesh_operation(self, data=None):
+        """Offline-first Meshtastic & MeshCore LoRa radio monitor and compact chat bridge."""
+        from . import mesh_monitor
+        state_dir = Path(config.APP_DIR) / "mesh"
+        if data is None:
+            return mesh_monitor.workspace_state(state_dir)
+        action = str(data.get("action") or "").strip().lower()
+        if action == "register":
+            mesh_monitor.register_radio_node(
+                self.cfg,
+                state_dir,
+                name=str(data.get("name") or ""),
+                protocol=str(data.get("protocol") or "meshtastic"),
+                endpoint=str(data.get("endpoint") or ""),
+                channel=str(data.get("channel") or "LongFast"),
+            )
+            return mesh_monitor.workspace_state(state_dir)
+        if action == "ingest":
+            mesh_monitor.ingest_packet(
+                state_dir,
+                protocol=str(data.get("protocol") or "meshtastic"),
+                sender_id=str(data.get("sender_id") or "peer"),
+                text=str(data.get("text") or ""),
+                channel=str(data.get("channel") or "LongFast"),
+                rssi=data.get("rssi"),
+                snr=data.get("snr"),
+                battery_pct=data.get("battery_pct"),
+            )
+            return mesh_monitor.workspace_state(state_dir)
+        if action == "send":
+            if self.cfg.get("lockdown"):
+                raise PermissionError("Outbound mesh transmissions are blocked during Lockdown.")
+            proto = str(data.get("protocol") or "meshtastic")
+            ep = str(data.get("endpoint") or "")
+            text = str(data.get("text") or "")
+            channel = str(data.get("channel") or "LongFast")
+            mesh_monitor.validate_radio_endpoint(ep)
+            compact = mesh_monitor.format_lora_reply(text)
+            return self._queue_sensitive_action(
+                f"Transmit {proto} LoRa message ({len(compact.encode('utf-8'))}B) via {ep}",
+                lambda: mesh_monitor.queue_outbound_message(
+                    self.cfg, state_dir, protocol=proto, endpoint=ep, text=compact, channel=channel, approved=True
+                ),
+            )
+        raise ValueError("Choose register, ingest, or send.")
+
     def confirm(self, yes: bool, expected_id: str):
         with self._sensitive_lock:
             pending = self._sensitive_pending
