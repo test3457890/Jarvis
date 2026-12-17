@@ -425,7 +425,7 @@
       <button type="button" data-panel="pro-geo-panel">Pro &amp; Geospatial</button><button type="button" data-panel="planner">Plan</button>
       <button type="button" data-panel="knowledge">Research</button><button type="button" data-panel="workflows">Workflows</button>
       <button type="button" data-panel="connections-panel">Connections</button><button type="button" data-panel="sentinel-panel">Sentinel</button>
-      <button type="button" data-panel="arbiter-panel">Arbiter</button><button type="button" data-panel="setup-panel">Setup</button>
+      <button type="button" data-panel="arbiter-panel">Arbiter</button><button type="button" data-panel="mesh-panel">Mesh &amp; Guardrail</button><button type="button" data-panel="setup-panel">Setup</button>
     </nav>
     <div class="chat-tools">
       <span id="activity" role="status"></span>
@@ -829,6 +829,29 @@
         <label>Video MCP server.py path<input id="arbiter-video-mcp-path" maxlength="500" placeholder="C:\Path\to\arbiter-video-mcp\src\arbiter_video_mcp\server.py" required></label>
         <button type="submit">Register Video MCP (disabled)</button>
       </form>
+    </details>
+    <details id="mesh-panel" name="assistant-tools">
+      <summary>MeshCore / Meshtastic, Safety Guardrail &amp; Natural Voice</summary>
+      <p class="hint">Off-grid Meshtastic &amp; MeshCore LoRa radio monitoring (zero cellular data), independent Safety Guardrail self-improvement audit with instant rollback, and on-device interruptible voice cadence.</p>
+      <div class="memory-actions" style="margin-bottom:8px;flex-wrap:wrap;gap:6px">
+        <button id="mesh-refresh" type="button">Refresh Mesh &amp; Guardrail</button>
+        <label>Voice cadence <select id="bargein-cadence"><option value="natural">Natural</option><option value="concise">Concise</option><option value="calm">Calm</option></select></label>
+        <button id="bargein-interrupt" type="button">Interrupt speech</button>
+      </div>
+      <div id="mesh-status" role="status" class="hint"></div>
+      <h4 style="margin:10px 0 4px">Meshtastic / MeshCore Nodes &amp; Serial Ports</h4>
+      <div id="mesh-ports" class="hint"></div>
+      <form id="mesh-node-form" style="margin-top:6px">
+        <label>Node name<input id="mesh-node-name" maxlength="60" placeholder="Heltec-V3-Base" required></label>
+        <label>Protocol <select id="mesh-node-proto"><option value="meshtastic">Meshtastic</option><option value="meshcore">MeshCore</option></select></label>
+        <label>Serial COM or local IP:port<input id="mesh-node-ep" maxlength="120" placeholder="COM3 or 127.0.0.1:4403" required></label>
+        <button type="submit">Register local radio</button>
+      </form>
+      <div id="mesh-nodes-list" class="hint"></div>
+      <h4 style="margin:10px 0 4px">Recent Fenced Radio Packets</h4>
+      <div id="mesh-packets-list" class="hint"></div>
+      <h4 style="margin:10px 0 4px">Safety Guardrail Self-Improvement Proposals</h4>
+      <div id="guardrail-list" class="hint"></div>
     </details>
     <details id="activity-timeline" name="assistant-tools">
       <summary>Activity timeline</summary>
@@ -2402,6 +2425,64 @@ $('arbiter-video-mcp-form').onsubmit = async event => {
   loadMcpServers();
 };
 $('arbiter-panel').addEventListener('toggle', () => { if ($('arbiter-panel').open) loadArbiterPanel(); });
+async function loadMeshAndGuardrail() {
+  try {
+    const [mesh, guard, barge] = await Promise.all([api('/api/mesh'), api('/api/guardrail'), api('/api/bargein')]);
+    if (barge && barge.cadence && barge.cadence.name) $('bargein-cadence').value = barge.cadence.name;
+    $('mesh-ports').textContent = `Detected serial ports: ${(mesh.serial_ports || []).join(', ') || 'none detected'} · Max LoRa payload: ${mesh.max_lora_bytes || 200} bytes`;
+    const nBox = $('mesh-nodes-list'); nBox.replaceChildren();
+    for (const n of (mesh.nodes || [])) {
+      const row = el('div', 'memory-row');
+      row.appendChild(el('span', '', `${n.name} (${n.protocol}) · ${n.endpoint} · ch: ${n.channel}`));
+      nBox.appendChild(row);
+    }
+    if (!(mesh.nodes || []).length) nBox.textContent = 'No local Meshtastic or MeshCore nodes registered yet.';
+    const pBox = $('mesh-packets-list'); pBox.replaceChildren();
+    for (const p of (mesh.packets || []).slice(0, 10)) {
+      const row = el('div', 'memory-row');
+      row.appendChild(el('span', '', `[${p.protocol}] ${p.sender_id}: ${p.text}${p.rssi != null ? ' · RSSI ' + p.rssi : ''}`));
+      pBox.appendChild(row);
+    }
+    if (!(mesh.packets || []).length) pBox.textContent = 'No inbound radio packets recorded yet.';
+    const gBox = $('guardrail-list'); gBox.replaceChildren();
+    for (const prop of (guard.proposals || []).slice(0, 10)) {
+      const row = el('div', 'memory-row');
+      const verdict = (prop.guardrail_review || {}).verdict || 'UNKNOWN';
+      row.appendChild(el('span', '', `[${prop.status}] ${prop.title} (${prop.path}) · Guardrail: ${verdict}`));
+      if (prop.status === 'applied') {
+        const rb = el('button', '', 'Rollback'); rb.type = 'button';
+        rb.onclick = async () => { await api('/api/guardrail', {action:'rollback', id:prop.id}); loadMeshAndGuardrail(); };
+        row.appendChild(rb);
+      }
+      gBox.appendChild(row);
+    }
+    if (!(guard.proposals || []).length) gBox.textContent = `No self-improvement proposals yet. Immutable security core: ${(guard.immutable_core_files || []).length} protected files.`;
+    $('mesh-status').textContent = 'Mesh, Safety Guardrail, and local Voice Barge-In status updated.';
+  } catch (err) {
+    $('mesh-status').textContent = err.message || 'Could not load Mesh & Guardrail status.';
+  }
+}
+$('mesh-refresh').onclick = loadMeshAndGuardrail;
+$('bargein-cadence').onchange = async () => {
+  await api('/api/bargein', {action:'cadence', cadence:$('bargein-cadence').value});
+  $('mesh-status').textContent = 'Voice cadence set to ' + $('bargein-cadence').value + '.';
+};
+$('bargein-interrupt').onclick = async () => {
+  await api('/api/bargein', {action:'interrupt'});
+  $('mesh-status').textContent = 'Interrupted local speech stream.';
+};
+$('mesh-node-form').onsubmit = async event => {
+  event.preventDefault();
+  const r = await api('/api/mesh', {
+    action:'register',
+    name:$('mesh-node-name').value.trim(),
+    protocol:$('mesh-node-proto').value,
+    endpoint:$('mesh-node-ep').value.trim(),
+  });
+  if (r.error) $('mesh-status').textContent = r.error;
+  else { $('mesh-node-form').reset(); loadMeshAndGuardrail(); }
+};
+$('mesh-panel').addEventListener('toggle', () => { if ($('mesh-panel').open) loadMeshAndGuardrail(); });
 function renderFeedSubscriptions(feeds) {
   $('feed-sub-list').replaceChildren();
   if (!feeds.length) { $('feed-sub-list').textContent = 'No saved feed subscriptions.'; return; }
