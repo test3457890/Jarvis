@@ -292,6 +292,39 @@ def apply_approved_proposal(
     return prop
 
 
+def auto_apply_if_low_risk(
+    cfg: dict[str, Any],
+    repo_root: Path,
+    state_dir: Path,
+    proposal_id: str,
+) -> dict[str, Any]:
+    """Let the independent Safety Guardrail auto-apply low-risk approved changes with rollback snapshot.
+
+    Medium/high-risk changes or rejected proposals are NEVER auto-applied and stay escalated
+    for explicit owner review.
+    """
+    if cfg.get("lockdown"):
+        raise PermissionError("Self-improvement auto-apply is blocked while Lockdown is active.")
+    items = _load_proposals(state_dir)
+    prop = next((p for p in items if p.get("id") == proposal_id), None)
+    if prop is None:
+        raise ValueError("Proposal not found.")
+    review = prop.get("guardrail_review") or {}
+    if review.get("verdict") != "APPROVE":
+        return {"auto_applied": False, "escalated_to_owner": False, "reason": "Rejected by Safety Guardrail.", "proposal": prop}
+    if str(review.get("risk") or "high").lower() != "low":
+        prop["status"] = "escalated_to_owner"
+        _save_proposals(state_dir, items)
+        return {
+            "auto_applied": False,
+            "escalated_to_owner": True,
+            "reason": f"Risk is '{review.get('risk')}'; escalated for explicit owner yes/no review.",
+            "proposal": prop,
+        }
+    applied = apply_approved_proposal(cfg, repo_root, state_dir, proposal_id, approved=True)
+    return {"auto_applied": True, "escalated_to_owner": False, "reason": "Auto-applied by Safety Guardrail with rollback snapshot.", "proposal": applied}
+
+
 def rollback_proposal(repo_root: Path, state_dir: Path, proposal_id: str) -> dict[str, Any]:
     """Instantly restore a previously applied self-improvement change from its snapshot."""
     items = _load_proposals(state_dir)

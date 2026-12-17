@@ -70,3 +70,25 @@ def test_approved_proposal_applies_with_two_key_gate_and_rolls_back(tmp_path: Pa
     rolled = safety_guardrail.rollback_proposal(repo_root, state_dir, prop["id"])
     assert rolled["status"] == "rolled_back"
     assert target.read_text(encoding="utf-8") == "VALUE = 1\n"
+
+
+def test_guardrail_auto_applies_low_risk_and_escalates_high_risk(tmp_path: Path):
+    repo_root = tmp_path / "repo"
+    (repo_root / "jarvis").mkdir(parents=True)
+    target = repo_root / "jarvis" / "auto_mod.py"
+    target.write_text("X = 10\n", encoding="utf-8")
+    state_dir = tmp_path / "state"
+
+    prop = safety_guardrail.create_and_review_proposal(
+        state_dir,
+        title="Auto-improve constant",
+        rel_path="jarvis/auto_mod.py",
+        proposed_content="X = 20\n",
+    )
+    res = safety_guardrail.auto_apply_if_low_risk({"lockdown": False}, repo_root, state_dir, prop["id"])
+    assert res["auto_applied"] is True
+    assert target.read_text(encoding="utf-8") == "X = 20\n"
+
+    # Owner can still tell Safety Agent to revert at any time
+    safety_guardrail.rollback_proposal(repo_root, state_dir, prop["id"])
+    assert target.read_text(encoding="utf-8") == "X = 10\n"

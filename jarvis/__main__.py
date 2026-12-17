@@ -1536,7 +1536,7 @@ class App:
             return safety_guardrail.workspace_state(state_dir)
         action = str(data.get("action") or "").strip().lower()
         if action == "propose":
-            return safety_guardrail.create_and_review_proposal(
+            prop = safety_guardrail.create_and_review_proposal(
                 state_dir,
                 title=str(data.get("title") or ""),
                 rel_path=str(data.get("path") or ""),
@@ -1544,6 +1544,9 @@ class App:
                 rationale=str(data.get("rationale") or ""),
                 guardrail_model=str(self.cfg.get("guardrail_model") or ""),
             )
+            if data.get("auto_apply_low_risk") is True and not self.cfg.get("lockdown"):
+                return safety_guardrail.auto_apply_if_low_risk(self.cfg, repo_root, state_dir, prop["id"])
+            return prop
         if action == "apply":
             if self.cfg.get("lockdown"):
                 raise PermissionError("Self-improvement apply is blocked during Lockdown.")
