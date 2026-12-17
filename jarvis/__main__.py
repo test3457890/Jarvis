@@ -1245,9 +1245,31 @@ class App:
                     self.cfg, desktop_action, target=target, value=value,
                     approved=True, is_password=is_password),
             )
+        if action == "opensky_preview":
+            return uia_control.preview_opensky_plan(
+                str(data.get("app") or ""),
+                list(data.get("steps") or []),
+                dry_run=bool(data.get("dry_run", True)),
+                step_delay_ms=int(data.get("step_delay_ms") or 500),
+            )
+        if action == "opensky_execute":
+            app_name = str(data.get("app") or "")
+            steps = list(data.get("steps") or [])
+            dry_run = bool(data.get("dry_run", True))
+            delay_ms = int(data.get("step_delay_ms") or 500)
+            plan = uia_control.preview_opensky_plan(app_name, steps, dry_run=dry_run, step_delay_ms=delay_ms)
+            if self.cfg.get("lockdown") or plan["blocked"]:
+                raise PermissionError(plan["reason"] if plan["blocked"] else "Opensky automation is blocked during Lockdown.")
+            mode = "dry-run" if dry_run else "live"
+            return self._queue_sensitive_action(
+                f"Opensky ({mode}) on {plan['app']} ({len(plan['steps'])} step(s))",
+                lambda: uia_control.execute_opensky_plan(
+                    self.cfg, plan["app"], steps, dry_run=dry_run, step_delay_ms=delay_ms, approved=True
+                ),
+            )
         if action == "cancel":
             return uia_control.cancel_active()
-        raise ValueError("Choose inspect, preview, execute, or cancel.")
+        raise ValueError("Choose inspect, preview, execute, opensky_preview, opensky_execute, or cancel.")
 
     def smarthome_operation(self, data=None):
         """Smart Home & Authorized Camera Center (Phase 5)."""
@@ -1335,6 +1357,24 @@ class App:
                 allow_network=bool(data.get("allow_network", False)),
             )
             return {"ok": True, "dry_run": True, "command": args}
+        if action == "run":
+            if self.cfg.get("lockdown"):
+                raise PermissionError("Container actions are blocked during Lockdown.")
+            image = str(data.get("image") or "python:3.12-slim")
+            command = list(data.get("command") or ["python", "--version"])
+            memory_mb = int(data.get("memory_mb") or 512)
+            cpus = float(data.get("cpus") or 1.0)
+            timeout_s = int(data.get("timeout_s") or 30)
+            # Validate hardened arguments up front before queueing confirmation.
+            containers.build_hardened_run_args(
+                image, command, memory_mb=memory_mb, cpus=cpus, allow_network=bool(data.get("allow_network", False))
+            )
+            return self._queue_sensitive_action(
+                f"Run hardened container {image} ({' '.join(str(c) for c in command[:4])})",
+                lambda: containers.run_hardened_container(
+                    self.cfg, image, command, memory_mb=memory_mb, cpus=cpus, timeout_s=timeout_s, approved=True
+                ),
+            )
         if action == "kill":
             container_id = str(data.get("id") or "")
             if self.cfg.get("lockdown"):
@@ -1345,7 +1385,7 @@ class App:
                 f"Kill container {container_id}",
                 lambda: containers.emergency_kill_container(self.cfg, container_id, approved=True),
             )
-        raise ValueError("Choose preview_run or kill.")
+        raise ValueError("Choose preview_run, run, or kill.")
 
     def coop_agents_operation(self, data=None):
         """Cooperative Jarvis + TUKI Multi-Agent Planner & Visual Automation Builder (Phase 8)."""
