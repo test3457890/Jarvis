@@ -118,9 +118,17 @@ class Brain:
             raise OllamaError("Stopped by the user.")
         if final.get("done_reason") == "length" and calls:
             raise OllamaError("The model reached its output limit during a tool call. No tools were run.")
+        eval_count = final.get("eval_count")
+        eval_ns = final.get("eval_duration") or 0
+        load_ns = final.get("load_duration") or 0
+        tps = round(eval_count / (eval_ns / 1e9), 2) if (eval_count and eval_ns > 0) else None
         self.on_metrics({"model": payload["model"], "first_token_seconds": first,
                          "response_seconds": round(time.perf_counter() - started, 3),
-                         "output_tokens": final.get("eval_count")})
+                         "output_tokens": eval_count,
+                         "prompt_tokens": final.get("prompt_eval_count"),
+                         "tokens_per_second": tps,
+                         "load_seconds": round(load_ns / 1e9, 3) if load_ns else None,
+                         "thinking_chars": len(thinking)})
         return {**final, "message": {"role": "assistant", "content": content,
                                      "thinking": thinking, "tool_calls": calls}}
 
@@ -159,15 +167,21 @@ class Brain:
         technical = self.assistant == "tuki"
         primary = self.cfg["model"]
         everyday = self.cfg.get("everyday_model") or primary
-        model = primary if technical or everyday in self._missing_models else everyday
+        last_user = next((m.get("content", "") for m in reversed(messages) if isinstance(m, dict) and m.get("role") == "user"), "")
+        selected, _ = providers.select_local_model(self.cfg, last_user, assistant=self.assistant)
+        model = primary if selected in self._missing_models else selected
         for _ in range(5):
             self.model_used = model
             payload = {"model": model, "messages": messages, "stream": self.cfg.get("stream_replies", True),
-                       "keep_alive": self.cfg.get("technical_keep_alive", 0) if technical else self.cfg.get("everyday_keep_alive", "2m"),
+                       "keep_alive": self.cfg.get("technical_keep_alive", "5m") if technical else self.cfg.get("everyday_keep_alive", "5m"),
                        "options": {"temperature": 0.3 if technical else 0.6,
                                    "num_ctx": self.cfg.get("num_ctx", 8192)}}
             if use_tools and model not in self._no_tools:
                 tools = skills.tool_schemas(self.cfg)
+                profile = agents.PROFILES.get(self.assistant)
+                if profile and profile.allowed_tools:
+                    allowed = set(profile.allowed_tools)
+                    tools = [tool for tool in tools if tool["function"]["name"] in allowed]
                 if self.fact_check:
                     tools = [tool for tool in tools if tool["function"]["name"] in
                              ("web_search", "search_library", "calculate", "read_source", "check_sources")]
@@ -250,9 +264,13 @@ class Brain:
         else:
             lines.append("You are answering as Jarvis. For spelling and grammar, preserve the user's "
                          "meaning and style and return the corrected text. Keep ordinary explanations brief.")
-        facts = self.memory.recall(user_text, k=5, project=cfg.get("active_project", ""))
-        if facts:
-            lines.append("Things you remember about the user: " + " | ".join(facts))
+        profile = agents.PROFILES.get(self.assistant)
+        mem_scope = profile.memory_scope if profile else "shared"
+        if mem_scope != "none":
+            proj_filter = cfg.get("active_project", "")
+            facts = self.memory.recall(user_text, k=5, project=proj_filter)
+            if facts:
+                lines.append("Things you remember about the user: " + " | ".join(facts))
         if mode != "talk":
             lines.append("When the user tells you a lasting personal fact or preference, save it "
                          "with the remember tool.")
@@ -702,7 +720,12 @@ class Brain:
                         except ValueError:
                             args = {}
                     name = fn.get("name", "")
-                    if self.fact_check and name not in ("web_search", "search_library", "calculate", "read_source", "check_sources"):
+                    profile = agents.PROFILES.get(self.assistant)
+                    if profile and not profile.allow_tools:
+                        result = f"{profile.name} does not have tool execution permission."
+                    elif profile and profile.allowed_tools and name not in profile.allowed_tools:
+                        result = f"Tool '{name}' is outside {profile.name}'s permitted tool scope."
+                    elif self.fact_check and name not in ("web_search", "search_library", "calculate", "read_source", "check_sources"):
                         result = "Fact-checking only has access to evidence and the calculator."
                     elif skills.SKILLS.get(name, {}).get("manual"):
                         result = "This action is only available directly to the user."

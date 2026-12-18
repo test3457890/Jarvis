@@ -115,15 +115,20 @@ def classify_complexity(text: str) -> dict:
     return {"tier": tier, "score": score, "reasons": reasons}
 
 
-def select_local_model(cfg: dict, text: str, assistant: str = "jarvis") -> tuple[str, dict]:
+def select_local_model(cfg: dict, text: str, assistant: str = "jarvis", installed: set | list | None = None) -> tuple[str, dict]:
     """Select an appropriate local model based on assistant role, mode, and prompt complexity."""
     complexity = classify_complexity(text)
     mode = cfg.get("mode", "everyday")
+    primary = cfg.get("model", "qwen3:8b")
     if mode == "coding":
-        return cfg.get("coder_model") or cfg.get("model", "qwen3:8b"), complexity
-    if assistant == "tuki" or mode in ("research", "cybersecurity") or complexity["tier"] == "smart":
-        return cfg.get("model", "qwen3:8b"), complexity
-    return cfg.get("everyday_model") or cfg.get("model", "qwen3:8b"), complexity
+        chosen = cfg.get("coder_model") or primary
+    elif assistant == "tuki" or mode in ("research", "cybersecurity") or complexity["tier"] == "smart":
+        chosen = primary
+    else:
+        chosen = cfg.get("everyday_model") or primary
+    if installed is not None and chosen != primary and chosen not in installed:
+        chosen = primary
+    return chosen, complexity
 
 
 def estimate_cost(provider: str, model: str, input_tokens: int | None, output_tokens: int | None) -> float | None:
@@ -291,7 +296,7 @@ def health_summary(cfg: dict, *, probe_local: bool = False) -> dict:
 
 _NON_CHAT_RE = re.compile(r"(embed|embedding|whisper|tts|dall-e|imagen|moderation|rerank|bge-|nomic-embed)", re.I)
 _VISION_RE = re.compile(r"(vision|vl|4o|gemini-2|claude-3|claude-sonnet-4|gemma3|llava|pixtral)", re.I)
-_REASONING_RE = re.compile(r"(o1|o3|o4|deepseek-r1|qwen3|qwq|thinking)", re.I)
+_REASONING_RE = re.compile(r"(o1|o3|o4|deepseek-r1|qwen3|qwq|thinking|nemotron|gpt-oss)", re.I)
 
 
 def model_capabilities(model_id: str) -> dict:

@@ -93,17 +93,38 @@ def detect_disk(path=None) -> dict:
         return {"path": str(target), "total_gb": None, "free_gb": None}
 
 
+def detect_inference_backend(gpus: list) -> dict:
+    """Select NVIDIA CUDA acceleration when a compatible GPU is present, else CPU-only fallback."""
+    max_vram = max((g.get("vram_total_gb") or 0.0 for g in gpus), default=0.0)
+    if gpus and max_vram >= 4.0:
+        return {
+            "backend": "nvidia_cuda",
+            "gpu_acceleration": True,
+            "max_vram_gb": round(max_vram, 2),
+            "device_name": gpus[0].get("name", "NVIDIA GPU"),
+        }
+    return {
+        "backend": "cpu_only",
+        "gpu_acceleration": False,
+        "max_vram_gb": round(max_vram, 2),
+        "device_name": "CPU",
+    }
+
+
 def recommend_profile(memory: dict, gpus: list) -> dict:
     """Suggest a Jarvis profile and local models based on actual detected RAM and VRAM."""
     ram_gb = memory.get("total_gb")
     max_vram = max((g.get("vram_total_gb") or 0.0 for g in gpus), default=0.0)
+    backend = detect_inference_backend(gpus)
     if ram_gb is not None and ram_gb <= 10.0 and max_vram < 6.0:
         return {
             "profile": "low-memory",
             "tier": "8 GB / low-memory CPU",
+            "inference_backend": backend["backend"],
             "everyday_model": "qwen3:4b",
             "technical_model": "qwen3:4b",
             "coder_model": "qwen2.5-coder:1.5b",
+            "candidate_families": ["qwen3:4b", "nemotron-mini:4b"],
             "whisper_model": "base.en",
             "estimated_ram_gb": 5.5,
             "reason": f"Detected {ram_gb:.1f} GB system RAM with no >=6 GB dedicated GPU; smaller models keep memory pressure manageable.",
@@ -112,24 +133,42 @@ def recommend_profile(memory: dict, gpus: list) -> dict:
     if max_vram >= 12.0 and (ram_gb is None or ram_gb >= 16.0):
         return {
             "profile": "standard",
-            "tier": "GPU-accelerated workstation",
+            "tier": "GPU-accelerated workstation (12+ GB VRAM)",
+            "inference_backend": backend["backend"],
             "everyday_model": "qwen3:4b",
             "technical_model": "qwen3:8b",
             "coder_model": "qwen2.5-coder:7b",
+            "candidate_families": ["qwen3:8b", "qwen3:14b", "nemotron-mini:4b", "nemotron:latest", "gpt-oss:20b"],
             "whisper_model": "small.en",
             "estimated_ram_gb": 9.0,
-            "reason": f"Detected {max_vram:.1f} GB GPU VRAM" + (f" and {ram_gb:.1f} GB RAM" if ram_gb else "") + "; standard models fit comfortably with GPU acceleration.",
+            "reason": f"Detected {max_vram:.1f} GB GPU VRAM" + (f" and {ram_gb:.1f} GB RAM" if ram_gb else "") + "; standard and 14B-class models fit comfortably with GPU acceleration.",
             "note": "Estimates only; real speed depends on Ollama GPU offload and drivers.",
+        }
+    if max_vram >= 6.0:
+        return {
+            "profile": "standard",
+            "tier": "GPU-accelerated laptop/desktop (6-11 GB VRAM)",
+            "inference_backend": backend["backend"],
+            "everyday_model": "qwen3:4b",
+            "technical_model": "qwen3:8b",
+            "coder_model": "qwen2.5-coder:7b",
+            "candidate_families": ["qwen3:4b", "qwen3:8b", "nemotron-mini:4b"],
+            "whisper_model": "small.en",
+            "estimated_ram_gb": 7.5,
+            "reason": f"Detected {max_vram:.1f} GB GPU VRAM; 4B-8B Q4_K_M models fit in VRAM without spilling to system RAM.",
+            "note": "Estimates only; keep only one 8B model resident at a time on 8 GB VRAM.",
         }
     return {
         "profile": "standard",
-        "tier": "Standard desktop (16 GB+ RAM)",
+        "tier": "Standard desktop (16 GB+ RAM, CPU-only fallback)",
+        "inference_backend": backend["backend"],
         "everyday_model": "qwen3:4b",
         "technical_model": "qwen3:8b",
         "coder_model": "qwen2.5-coder:7b",
+        "candidate_families": ["qwen3:4b", "nemotron-mini:4b", "qwen3:8b"],
         "whisper_model": "small.en",
         "estimated_ram_gb": 9.0,
-        "reason": "Standard profile balances quality and responsiveness on systems with 16 GB+ RAM.",
+        "reason": "No >=6 GB NVIDIA GPU detected; using CPU-only fallback profile on 16 GB+ RAM.",
         "note": "Estimates only; switch to low-memory if other heavy applications are open.",
     }
 
@@ -139,12 +178,14 @@ def summary(disk_path=None) -> dict:
     mem = detect_memory()
     gpus = detect_gpu()
     disk = detect_disk(disk_path)
+    backend = detect_inference_backend(gpus)
     return {
         "os": f"{platform.system()} {platform.release()} ({platform.version()[:40]})",
         "cpu": cpu,
         "memory": mem,
         "gpus": gpus,
         "gpu_detected": bool(gpus),
+        "inference_backend": backend,
         "disk": disk,
         "recommendation": recommend_profile(mem, gpus),
     }
