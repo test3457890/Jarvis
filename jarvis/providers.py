@@ -60,6 +60,155 @@ PRICING_USD_PER_1M: dict[str, tuple[float, float]] = {
     "openai/gpt-4o-mini": (0.15, 0.60),
 }
 
+# Local open-weight model catalog across Alibaba Qwen, NVIDIA Nemotron, and OpenAI gpt-oss.
+# Footprints are Q4_K_M / standard Ollama planning estimates; actual sizes depend on tag/quant.
+MODEL_CATALOG: dict[str, dict] = {
+    "qwen3:4b": {
+        "family": "qwen",
+        "origin": "Alibaba Qwen",
+        "roles": ("everyday", "tools"),
+        "disk_gb": 2.6,
+        "min_vram_gb": 3.5,
+        "min_ram_gb": 8.0,
+        "tier": "fast",
+    },
+    "qwen3:8b": {
+        "family": "qwen",
+        "origin": "Alibaba Qwen",
+        "roles": ("everyday", "reasoning", "tools"),
+        "disk_gb": 5.2,
+        "min_vram_gb": 6.5,
+        "min_ram_gb": 16.0,
+        "tier": "smart",
+    },
+    "qwen3:14b": {
+        "family": "qwen",
+        "origin": "Alibaba Qwen",
+        "roles": ("reasoning", "tools"),
+        "disk_gb": 9.3,
+        "min_vram_gb": 12.0,
+        "min_ram_gb": 24.0,
+        "tier": "smart",
+    },
+    "qwen2.5-coder:7b": {
+        "family": "qwen",
+        "origin": "Alibaba Qwen",
+        "roles": ("coding",),
+        "disk_gb": 4.7,
+        "min_vram_gb": 6.0,
+        "min_ram_gb": 16.0,
+        "tier": "smart",
+    },
+    "qwen2.5-coder:14b": {
+        "family": "qwen",
+        "origin": "Alibaba Qwen",
+        "roles": ("coding",),
+        "disk_gb": 9.0,
+        "min_vram_gb": 12.0,
+        "min_ram_gb": 24.0,
+        "tier": "smart",
+    },
+    "nemotron-mini:4b": {
+        "family": "nemotron",
+        "origin": "NVIDIA Nemotron",
+        "roles": ("everyday", "tools"),
+        "disk_gb": 2.7,
+        "min_vram_gb": 3.6,
+        "min_ram_gb": 8.0,
+        "tier": "fast",
+    },
+    "nemotron-3-nano": {
+        "family": "nemotron",
+        "origin": "NVIDIA Nemotron",
+        "roles": ("reasoning", "coding", "tools"),
+        "disk_gb": 4.5,
+        "min_vram_gb": 6.0,
+        "min_ram_gb": 16.0,
+        "tier": "smart",
+    },
+    "gpt-oss:20b": {
+        "family": "gpt-oss",
+        "origin": "OpenAI gpt-oss",
+        "roles": ("reasoning", "coding", "tools"),
+        "disk_gb": 13.8,
+        "min_vram_gb": 15.0,
+        "min_ram_gb": 32.0,
+        "tier": "smart",
+    },
+}
+
+
+def estimate_model_storage(model_ids: list[str]) -> dict:
+    """Report disk and memory requirements before downloading a set of local models."""
+    items = []
+    total_disk = 0.0
+    max_vram = 0.0
+    unknown = []
+    for mid in model_ids:
+        spec = MODEL_CATALOG.get(mid)
+        if spec:
+            total_disk += spec["disk_gb"]
+            max_vram = max(max_vram, spec["min_vram_gb"])
+            items.append({"model": mid, **spec})
+        else:
+            unknown.append(mid)
+    return {
+        "models": items,
+        "unknown_models": unknown,
+        "total_disk_gb": round(total_disk, 2),
+        "peak_vram_gb": round(max_vram, 2),
+    }
+
+
+def select_model_for_hardware(
+    cfg: dict,
+    hw_summary: dict,
+    installed_models: list[str],
+    text: str,
+    assistant: str = "jarvis",
+) -> dict:
+    """Dynamically choose the best installed Qwen/Nemotron/gpt-oss model for host RAM/VRAM and task."""
+    complexity = classify_complexity(text)
+    mode = cfg.get("mode", "everyday")
+    mem = hw_summary.get("memory") or {}
+    ram_gb = float(mem.get("total_gb") or 16.0)
+    gpus = hw_summary.get("gpus") or []
+    vram_gb = max((float(g.get("vram_total_gb") or 0.0) for g in gpus), default=0.0)
+    installed = set(installed_models or [])
+
+    if mode == "coding":
+        preferred = [cfg.get("coder_model") or "", "qwen2.5-coder:14b", "qwen2.5-coder:7b", "nemotron-3-nano", "gpt-oss:20b"]
+    elif assistant == "tuki" or mode in ("research", "cybersecurity") or complexity["tier"] == "smart":
+        preferred = [cfg.get("model") or "", "gpt-oss:20b", "qwen3:14b", "qwen3:8b", "nemotron-3-nano", "nemotron-mini:4b", "qwen3:4b"]
+    else:
+        preferred = [cfg.get("everyday_model") or "", "qwen3:4b", "nemotron-mini:4b", cfg.get("model") or "", "qwen3:8b"]
+
+    for candidate in preferred:
+        if not candidate or (installed and candidate not in installed):
+            continue
+        spec = MODEL_CATALOG.get(candidate)
+        if spec:
+            if vram_gb > 0 and spec["min_vram_gb"] > vram_gb:
+                continue
+            if spec["min_ram_gb"] > ram_gb:
+                continue
+        return {
+            "model": candidate,
+            "complexity": complexity,
+            "vram_gb": vram_gb,
+            "ram_gb": ram_gb,
+            "backend": "nvidia_cuda" if vram_gb >= 4.0 else "cpu_only",
+        }
+
+    fallback = next((m for m in installed if model_capabilities(m)["chat_capable"]), cfg.get("model", "qwen3:8b"))
+    return {
+        "model": fallback,
+        "complexity": complexity,
+        "vram_gb": vram_gb,
+        "ram_gb": ram_gb,
+        "backend": "nvidia_cuda" if vram_gb >= 4.0 else "cpu_only",
+    }
+
 _COMPLEX_RE = re.compile(
     r"\b(architect|architecture|debug|refactor|implement|compare|analyze|analyse|"
     r"security|audit|benchmark|prove|derive|algorithm|optimize|optimise|patch|"

@@ -441,10 +441,29 @@ def _apply_edits(source, edits, name):
             text = replace
             continue
         count = text.count(search)
-        if count != 1:
-            problem = "was not found" if count == 0 else f"matched {count} places"
-            raise ValueError(f"A proposed change for {name} {problem}. Nothing was saved. Try a more specific request.")
-        text = text.replace(search, replace, 1)
+        if count == 1:
+            text = text.replace(search, replace, 1)
+            continue
+        if count == 0:
+            stripped = search.strip("\n")
+            if stripped and text.count(stripped) == 1:
+                text = text.replace(stripped, replace.strip("\n"), 1)
+                continue
+            search_lines = [ln.strip() for ln in stripped.splitlines()] if stripped else []
+            if search_lines:
+                src_lines = text.splitlines(keepends=True)
+                n = len(search_lines)
+                hits = [
+                    i for i in range(len(src_lines) - n + 1)
+                    if [src_lines[i + j].strip() for j in range(n)] == search_lines
+                ]
+                if len(hits) == 1:
+                    idx = hits[0]
+                    rep_text = replace if replace.endswith("\n") or not replace else replace + "\n"
+                    text = "".join(src_lines[:idx]) + rep_text + "".join(src_lines[idx + n:])
+                    continue
+        problem = "was not found" if count == 0 else f"matched {count} places"
+        raise ValueError(f"A proposed change for {name} {problem}. Nothing was saved. Try a more specific request.")
     return text
 
 
