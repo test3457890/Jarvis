@@ -98,9 +98,13 @@ def test_local_provider_sse_streaming_and_bearer_auth(isolated_app, monkeypatch)
             pass
 
         def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 0:
+                self.rfile.read(length)
             received_auth.append(self.headers.get("Authorization"))
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Connection", "close")
             self.end_headers()
             chunks = [
                 {"choices": [{"delta": {"content": "Hello "}, "finish_reason": None}]},
@@ -109,6 +113,7 @@ def test_local_provider_sse_streaming_and_bearer_auth(isolated_app, monkeypatch)
             for c in chunks:
                 self.wfile.write(f"data: {json.dumps(c)}\n\n".encode())
             self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
 
     server = HTTPServer(("127.0.0.1", 0), SSEHandler)
     port = server.server_address[1]

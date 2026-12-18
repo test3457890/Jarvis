@@ -20,6 +20,7 @@ def test_desktop_hotkey_policy_and_window_state_validation():
 
 
 def test_playwright_safe_session_tabs_forms_screenshot_and_ssrf_subresource_block(tmp_path, monkeypatch):
+    pytest.importorskip("playwright")
     monkeypatch.setattr(config, "APP_DIR", tmp_path)
 
     # Local fixture HTTP server with a form, button, and an illicit SSRF image pointing to 169.254.169.254
