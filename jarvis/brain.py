@@ -7,11 +7,11 @@ import time
 import urllib.error
 import urllib.request
 
-from . import agents, assistants, cloudprovider, coder, fastpath, filejobs, localprovider, net, online, planner, providers, secure, sentinel, skills, voice_profile
+from . import agents, assistants, cloudprovider, coder, domains, fastpath, filejobs, localprovider, net, online, planner, providers, secure, sentinel, skills, voice_profile
 
 _YES = re.compile(r"^\W*(yes|yeah|yep|yup|sure|do it|confirm(ed)?|go ahead|affirmative|please do|ok(ay)?)\b", re.I)
 _NO = re.compile(r"^\W*(no|nope|cancel|stop|don'?t|never ?mind|abort)\b", re.I)
-_THINK = re.compile(r"<think>.*?</think>", re.S)
+_THINK = re.compile(r"<think>.*?</think>|^.*?</think>\s*", re.S)
 
 
 class OllamaError(RuntimeError):
@@ -261,6 +261,10 @@ class Brain:
                          "a line 'Confidence: high, medium or low' and one short reason, and say plainly "
                          "when you are unsure or could not check something. For code, prefer small "
                          "focused changes and say how to test them.")
+        elif self.assistant == "safety":
+            lines.append(agents.PROFILES["safety"].system_guidance)
+        elif self.assistant == "scrooge":
+            lines.append(agents.PROFILES["scrooge"].system_guidance)
         else:
             lines.append("You are answering as Jarvis. For spelling and grammar, preserve the user's "
                          "meaning and style and return the corrected text. Keep ordinary explanations brief.")
@@ -696,6 +700,12 @@ class Brain:
             if answer_no:
                 return "Cancelled. Nothing was done."
 
+        if self.assistant == "scrooge":
+            try:
+                domains.check_domain_access(self.cfg, "finance", write=False)
+            except PermissionError as exc:
+                return str(exc)
+
         messages = [{"role": "system", "content": self._system_prompt(user_text, room_context)}]
         messages += self.history
         messages.append({"role": "user", "content": user_text})
@@ -703,7 +713,9 @@ class Brain:
             if self.cfg.get("mode") == "talk":
                 msg = self._chat(messages, use_tools=False)
                 return _THINK.sub("", msg.get("content", "")).strip() or "I'm listening."
-            for _ in range(6):  # up to 6 rounds of tool use
+            profile = agents.PROFILES.get(self.assistant)
+            step_budget = profile.max_steps if profile else 6
+            for _ in range(step_budget):  # bounded tool rounds per assistant profile
                 msg = self._chat(messages, use_tools=True)
                 calls = msg.get("tool_calls") or []
                 if not calls:

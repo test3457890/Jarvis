@@ -88,3 +88,28 @@ def test_memory_recall_handles_null_embeddings_and_backfills(isolated_app):
 
     updated = db.backfill_embeddings()
     assert updated == 1
+
+
+def test_four_assistant_safety_and_scrooge_deterministic_gating(isolated_app, monkeypatch):
+    from jarvis import assistants, coder
+    cfg, db, _, _ = isolated_app
+    assert assistants.route("Safety, audit this change")[0] == "safety"
+    assert assistants.route("Scrooge, review my paper-trading portfolio")[0] == "scrooge"
+    assert assistants.route("Analyze my stock portfolio cashflow")[0] == "scrooge"
+
+    brain = Brain(cfg, db)
+    monkeypatch.setattr(brain, "embed", lambda _: None)
+    # Finance domain is disabled by default -> Scrooge fails closed without calling LLM
+    monkeypatch.setattr(brain, "_post", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("LLM should not run")))
+    reply = brain.ask("Scrooge, analyze my budget")
+    assert "disabled by default" in reply.lower()
+
+    # Verify blank-line-tolerant unique match in coder._apply_edits
+    src = "from tax import RATE\n\n\ndef with_tax(amount):\n    return amount\n"
+    patched = coder._apply_edits(
+        src,
+        [{"search": "from tax import RATE\n\ndef with_tax(amount):\n    return amount\n",
+          "replace": "from tax import RATE\n\n\ndef with_tax(amount):\n    return amount * (1 + RATE)\n"}],
+        "prices.py",
+    )
+    assert "amount * (1 + RATE)" in patched
