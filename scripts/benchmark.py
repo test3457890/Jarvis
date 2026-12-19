@@ -207,7 +207,17 @@ def main(argv=None):
         from jarvis.voice import load_whisper
         model = load_whisper(cfg)
         started = time.perf_counter()
-        segments, _ = model.transcribe(args.audio, language='en')
+        audio_input = args.audio
+        if str(args.audio).lower().endswith('.wav'):
+            import wave, numpy as np
+            with wave.open(args.audio, 'rb') as wf:
+                sr = wf.getframerate()
+                pcm = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
+            if sr != 16000 and len(pcm) > 0:
+                idx = np.linspace(0, len(pcm) - 1, int(len(pcm) * 16000 / sr))
+                pcm = np.interp(idx, np.arange(len(pcm)), pcm).astype(np.float32)
+            audio_input = pcm
+        segments, _ = model.transcribe(audio_input, language='en')
         text = ' '.join(segment.text.strip() for segment in segments)
         expected, actual = args.expected.lower().split(), text.lower().split()
         previous = list(range(len(actual) + 1))

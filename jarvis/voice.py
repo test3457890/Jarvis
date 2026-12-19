@@ -390,12 +390,13 @@ def load_whisper(cfg):
     from faster_whisper import WhisperModel
     name = cfg.get("whisper_model", "small.en")
     device = cfg.get("whisper_device", "auto")
+    offline = not bool(cfg.get("allow_internet_tools", False)) or bool(cfg.get("portable_mode", False))
     tries = [("cuda", "float16"), ("cpu", "int8")] if device == "auto" else \
         [(device, "float16" if device == "cuda" else "int8")]
     last = None
     for dev, ctype in tries:
         try:
-            model = WhisperModel(name, device=dev, compute_type=ctype)
+            model = WhisperModel(name, device=dev, compute_type=ctype, local_files_only=offline)
             # GPU problems (missing CUDA DLLs) only show up on first use, so test now.
             list(model.transcribe(np.zeros(RATE // 2, dtype=np.float32), language="en")[0])
             print(f"[voice] Speech recognition: whisper {name} on {dev}")

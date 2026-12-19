@@ -27,6 +27,15 @@ Measured live via `python -m scripts.benchmark --coding --yes` on **Windows 11**
 | **`nemotron-mini:4b`** | `5.83s` cold (**`91.99 tok/s`**, 10 tok) | `0.21s` (`95.18 tok/s`, incomplete `1820 - 42.5`) | **`1.12s`** (`["calculate"]`) | **`5.02 GB`** | Fastest tok/s & lowest VRAM; great for fast tool/chat, weaker on unassisted arithmetic |
 | **Concurrent Chat + Embed** | `qwen3:4b` + `nomic-embed-text` | — | — | `0.98 GB` | `10.79s` wall time, `chat_ok: true`, `embed_dims: 768` |
 
+### Live Voice Pipeline (Windows 11, CPU STT + SAPI5 TTS)
+
+Measured live on `docs/measurements/voice-samples/kokoro_jarvis_george.wav` (`8.917s` reference audio):
+
+| Component | Engine / Model | Cold Load | Synthesis / Transcribe | RTF | Notes |
+|---|---|---:|---:|---:|---|
+| **STT** | `faster-whisper` (`small.en`, CPU `int8`) | `7.23s` | **`3.03s`** | `0.34` | `local_files_only=True` enforced offline; 19/20 words exact (~10% WER: `SQLite` → `Sequel light`); `scripts/benchmark.py --audio` now decodes `.wav` via `wave`+`numpy` to avoid `av==19.0.2` `metadata_errors` crash |
+| **TTS** | `windows_sapi` (`Microsoft David Desktop`) | — | **`0.602s`** (`8.973s` audio) | `0.067` | Pronounced `SQLite` as `Sequel-light` via `apply_pronunciation()`; Kokoro ONNX Python 3.12 runtime not yet provisioned on this host |
+
 ### Pending Target Hardware Measurements
 - **Quadro RTX 5000 (16 GB VRAM) & 32 GB RAM**: Not yet measured on target workstation.
 - **CPU-only Windows host (no NVIDIA GPU)**: Not yet measured.
