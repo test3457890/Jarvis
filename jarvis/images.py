@@ -4,6 +4,7 @@ import binascii
 import io
 import json
 import uuid
+from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request
 
@@ -154,3 +155,47 @@ def image_search(ctx, query):
     ctx.on_images(cards)
     return ("Brave image results.\n" + "\n".join(card["link"] for card in cards)
             if cards else "Brave returned no image sources for that query.")
+
+
+def generate_thumbnail(
+    title: str,
+    subtitle: str = "",
+    *,
+    filename: str = "thumbnail.png",
+    size: tuple[int, int] = (1280, 720),
+    bg_color: tuple[int, int, int] = (14, 20, 34),
+    accent_color: tuple[int, int, int] = (0, 212, 255),
+) -> Path:
+    """Render an offline 16:9 thumbnail card with Pillow inside APP_DIR/generated (no paid API)."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    clean_title = " ".join(str(title or "").split())[:120]
+    if not clean_title:
+        raise ValueError("Thumbnail title is required.")
+    clean_sub = " ".join(str(subtitle or "").split())[:160]
+    safe_name = Path(filename or "thumbnail.png").name
+    if not safe_name.lower().endswith(".png"):
+        safe_name += ".png"
+
+    out_dir = config.APP_DIR / "generated"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / safe_name
+
+    w, h = int(size[0]), int(size[1])
+    img = Image.new("RGB", (w, h), bg_color)
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([28, 28, w - 28, h - 28], outline=accent_color, width=6)
+    draw.rectangle([56, h - 120, 180, h - 108], fill=accent_color)
+
+    try:
+        font_lg = ImageFont.truetype("arialbd.ttf", 64)
+        font_sm = ImageFont.truetype("arial.ttf", 34)
+    except OSError:
+        font_lg = ImageFont.load_default()
+        font_sm = ImageFont.load_default()
+
+    draw.text((64, h // 2 - 90), clean_title[:42], fill=(245, 248, 255), font=font_lg)
+    if clean_sub:
+        draw.text((64, h // 2 + 20), clean_sub[:64], fill=accent_color, font=font_sm)
+    img.save(out_path, format="PNG")
+    return out_path

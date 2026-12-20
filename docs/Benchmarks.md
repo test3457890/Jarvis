@@ -25,6 +25,8 @@ Measured live via `python -m scripts.benchmark --coding --yes` on **Windows 11**
 | **`qwen3:8b`** | `6.77s` cold (`41.98 tok/s`, 9 tok) | **`0.94s`** warm (`48.09 tok/s`, `1777.5 GB` correct) | `1.97s` (`["calculate"]`) | `1.87 GB` | Most concise & accurate when `think: false`; fits 8 GB VRAM |
 | **`qwen3:4b`** | `10.82s` (`79.71 tok/s`, 670 tok) | `11.73s` (`79.61 tok/s`, 921 tok) | `5.76s` (`["calculate"]`) | `4.05 GB` | Fast tok/s, but emits verbose reasoning even with `think: false` (unpaired `</think>` stripped in `brain.py`) |
 | **`nemotron-mini:4b`** | `5.83s` cold (**`91.99 tok/s`**, 10 tok) | `0.21s` (`95.18 tok/s`, incomplete `1820 - 42.5`) | **`1.12s`** (`["calculate"]`) | **`5.02 GB`** | Fastest tok/s & lowest VRAM; great for fast tool/chat, weaker on unassisted arithmetic |
+| **`phi4-mini` (MIT)** | `10.80s` cold (`87.79 tok/s`, 9 tok); **`3.94s`** warm (`79.92 tok/s`) | — | — | `4.20 GB` | Clean, concise US MIT-licensed everyday model; zero leaked thinking |
+| **`granite3.3:8b` (Apache-2.0)** | — | `18.15s` TUKI (`39.59 tok/s`, 444 tok) | — | — | Clean technical explanations, but scored **2/5 (40%)** on the 5-task `SEARCH/REPLACE` coding suite |
 | **Concurrent Chat + Embed** | `qwen3:4b` + `nomic-embed-text` | — | — | `0.98 GB` | `10.79s` wall time, `chat_ok: true`, `embed_dims: 768` |
 
 ### Live Voice Pipeline (Windows 11, CPU STT + SAPI5 TTS)

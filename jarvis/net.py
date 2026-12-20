@@ -89,6 +89,8 @@ def allowed_endpoints(cfg: dict) -> set[tuple[str, str, int]]:
 
     if cfg.get("allow_internet_tools"):
         allowed.add(("https", "en.wikipedia.org", 443))
+        if cfg.get("allow_web_search"):
+            allowed.add(("https", "html.duckduckgo.com", 443))
         if cfg.get("allow_web_search") and secure.has_secret("brave_search_key"):
             allowed.add(("https", "api.search.brave.com", 443))
             allowed.add(("https", "imgs.search.brave.com", 443))
