@@ -11,6 +11,7 @@ import time
 from typing import Any
 
 from . import domains, secure
+from .skills import skill
 
 
 def init_db(mem) -> None:
@@ -220,3 +221,18 @@ def estimate_product_margin(
         "margin_percent": margin_pct,
         "profitable": net_profit > 0,
     }
+
+
+@skill(
+    "Calculate net profit and margin for 3D-printed art, thumbnails, shirts, or digital products.",
+    params={
+        "unit_cost": ("number", "Unit production cost in USD", True),
+        "sale_price": ("number", "Selling price in USD", True),
+        "platform_fee_pct": ("number", "Platform fee percentage (default 15)", False),
+        "shipping_cost": ("number", "Shipping cost in USD (default 0)", False),
+    },
+)
+def scrooge_margin(ctx, unit_cost, sale_price, platform_fee_pct=15.0, shipping_cost=0.0):
+    res = estimate_product_margin(unit_cost, sale_price, platform_fee_pct=platform_fee_pct, shipping_cost=shipping_cost)
+    return (f"Sale ${res['sale_price']:.2f} - Cost/Fees ${res['total_cost']:.2f} "
+            f"= Net Profit ${res['net_profit']:.2f} ({res['margin_percent']:.1f}% margin)")

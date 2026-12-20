@@ -199,3 +199,16 @@ def generate_thumbnail(
         draw.text((64, h // 2 + 20), clean_sub[:64], fill=accent_color, font=font_sm)
     img.save(out_path, format="PNG")
     return out_path
+
+
+@skill(
+    "Generate a clean 1280x720 offline thumbnail PNG inside Jarvis generated folder.",
+    params={
+        "title": ("string", "Main thumbnail headline", True),
+        "subtitle": ("string", "Optional subtitle", False),
+        "filename": ("string", "Output PNG filename", False),
+    },
+)
+def create_thumbnail(ctx, title, subtitle="", filename="thumbnail.png"):
+    out = generate_thumbnail(title, subtitle, filename=filename)
+    return f"Saved offline thumbnail to {out}"

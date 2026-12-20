@@ -146,6 +146,16 @@ MODEL_CATALOG: dict[str, dict] = {
         "min_ram_gb": 16.0,
         "tier": "smart",
     },
+    "granite-code:8b": {
+        "family": "granite-code",
+        "origin": "IBM Granite Code",
+        "license": "Apache-2.0",
+        "roles": ("coding",),
+        "disk_gb": 4.6,
+        "min_vram_gb": 6.0,
+        "min_ram_gb": 16.0,
+        "tier": "smart",
+    },
     "phi4-mini": {
         "family": "phi",
         "origin": "Microsoft Phi",

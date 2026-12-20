@@ -67,3 +67,14 @@ def test_offline_pillow_thumbnail_generator(tmp_path, monkeypatch):
     assert out.is_file()
     assert out.parent == tmp_path / "generated"
     assert out.stat().st_size > 1000
+
+
+def test_scrooge_and_thumbnail_skills_registered(isolated_app):
+    cfg, db, _, _ = isolated_app
+    ctx = skills.Context(cfg, db)
+    assert "scrooge_margin" in skills.SKILLS
+    assert "create_thumbnail" in skills.SKILLS
+    margin_out = skills.run(ctx, "scrooge_margin", {"unit_cost": 5.0, "sale_price": 25.0})
+    assert "Net Profit" in margin_out
+    thumb_out = skills.run(ctx, "create_thumbnail", {"title": "Skill Thumb", "filename": "skill_thumb.png"})
+    assert "Saved offline thumbnail" in thumb_out
