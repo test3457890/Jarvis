@@ -48,11 +48,12 @@ def relocate_portable_path(raw_path: str, root: Path | None = None) -> str:
     p = Path(clean)
     if p.exists():
         return str(p)
-    parts = [part.lower() for part in p.parts]
+    raw_parts = [seg for seg in clean.replace("\\", "/").split("/") if seg]
+    lower_parts = [seg.lower() for seg in raw_parts]
     for key in ("portable_data", "models", "knowledge", "workspace", "backups"):
-        if key in parts:
-            idx = parts.index(key)
-            suffix = Path(*p.parts[idx + 1:]) if idx + 1 < len(p.parts) else Path()
+        if key in lower_parts:
+            idx = lower_parts.index(key)
+            suffix = Path(*raw_parts[idx + 1:]) if idx + 1 < len(raw_parts) else Path()
             target_base = layout["data"] if key == "portable_data" else layout[key]
             return str(target_base / suffix)
     return clean
