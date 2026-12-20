@@ -106,20 +106,40 @@ def ingest_pcst_report(source: str | Path | dict[str, Any]) -> dict[str, Any]:
 
 def audit_local_listening_ports() -> dict[str, Any]:
     """Read-only audit of local TCP listening sockets (loopback vs wildcard exposure)."""
-    import psutil
-
     exposed: list[dict[str, Any]] = []
     loopback: list[dict[str, Any]] = []
-    for conn in psutil.net_connections(kind="tcp"):
-        if conn.status != psutil.CONN_LISTEN or not conn.laddr:
-            continue
-        ip = conn.laddr.ip
-        entry = {"ip": ip, "port": conn.laddr.port, "pid": conn.pid}
-        if ip in ("127.0.0.1", "::1"):
-            loopback.append(entry)
-        else:
-            exposed.append(entry)
+    try:
+        import psutil
+        for conn in psutil.net_connections(kind="tcp"):
+            if conn.status != psutil.CONN_LISTEN or not conn.laddr:
+                continue
+            ip = conn.laddr.ip
+            entry = {"ip": ip, "port": conn.laddr.port, "pid": conn.pid}
+            if ip in ("127.0.0.1", "::1"):
+                loopback.append(entry)
+            else:
+                exposed.append(entry)
+        backend = "psutil"
+    except ImportError:
+        import subprocess
+        backend = "netstat"
+        proc = subprocess.run(["netstat", "-an"], capture_output=True, text=True, check=False, timeout=5)
+        for line in proc.stdout.splitlines():
+            if "LISTEN" not in line.upper():
+                continue
+            parts = line.split()
+            for tok in parts:
+                if ":" in tok and not tok.startswith("["):
+                    ip, _, port_s = tok.rpartition(":")
+                    if port_s.isdigit():
+                        entry = {"ip": ip, "port": int(port_s), "pid": None}
+                        if ip in ("127.0.0.1", "::1"):
+                            loopback.append(entry)
+                        else:
+                            exposed.append(entry)
+                        break
     return {
+        "backend": backend,
         "loopback_count": len(loopback),
         "wildcard_or_lan_count": len(exposed),
         "exposed_ports": exposed[:50],
