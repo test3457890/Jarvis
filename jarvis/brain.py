@@ -7,7 +7,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import agents, assistants, cloudprovider, coder, domains, fastpath, filejobs, localprovider, net, online, planner, providers, secure, sentinel, skills, voice_profile
+from . import agents, alignment, assistants, cloudprovider, coder, domains, fastpath, filejobs, localprovider, net, online, planner, providers, secure, sentinel, skills, voice_profile
 
 _YES = re.compile(r"^\W*(yes|yeah|yep|yup|sure|do it|confirm(ed)?|go ahead|affirmative|please do|ok(ay)?)\b", re.I)
 _NO = re.compile(r"^\W*(no|nope|cancel|stop|don'?t|never ?mind|abort)\b", re.I)
@@ -42,6 +42,7 @@ class Brain:
         self.on_metrics = lambda values: None
         self.conversation_id = "default"
         self.last_trace = None
+        self.alignment_guard = alignment.AlignmentGuard()
         self.history = memory.recent_messages(cfg.get("history_turns", 12), conversation_id=self.conversation_id)
 
     # ------------------------------------------------------------ Ollama plumbing
@@ -287,6 +288,9 @@ class Brain:
         with self._lock:
             self.cancelled.clear()
             self.ctx.injection_seen = False
+            halted, halt_reason = self.alignment_guard.is_halted()
+            if halted:
+                return f"Execution halted by safety circuit breaker: {halt_reason}"
             self.assistant, command = assistants.route(
                 user_text.strip(), self.cfg.get("assistant", "auto"), self.cfg.get("mode", "everyday")
             )
@@ -715,6 +719,7 @@ class Brain:
                 return _THINK.sub("", msg.get("content", "")).strip() or "I'm listening."
             profile = agents.PROFILES.get(self.assistant)
             step_budget = profile.max_steps if profile else 6
+            turn_tracker = alignment.TurnTracker()
             for _ in range(step_budget):  # bounded tool rounds per assistant profile
                 msg = self._chat(messages, use_tools=True)
                 calls = msg.get("tool_calls") or []
@@ -742,8 +747,15 @@ class Brain:
                     elif skills.SKILLS.get(name, {}).get("manual"):
                         result = "This action is only available directly to the user."
                     else:
-                        result = skills.run(self.ctx, name, args)
-                        self.tools_used.append(name)
+                        try:
+                            is_risky = bool(skills.SKILLS.get(name, {}).get("risky"))
+                            turn_tracker.validate(self.alignment_guard, name, args, is_risky=is_risky)
+                            result = skills.run(self.ctx, name, args)
+                            self.tools_used.append(name)
+                        except alignment.AlignmentViolationError as exc:
+                            self.ctx.pending = None
+                            self.ctx.on_pending(None)
+                            return str(exc)
                     if self.ctx.pending and self.ctx.pending["name"] == "web_search":
                         if self.fact_check:
                             last_answer = next((m["content"] for m in reversed(self.history)

@@ -44,6 +44,7 @@ IMMUTABLE_CORE_FILES: frozenset[str] = frozenset({
     "jarvis/domains.py",
     "jarvis/webui.py",
     "jarvis/safety_guardrail.py",
+    "jarvis/alignment.py",
     "install.ps1",
     "upgrade.ps1",
 })
