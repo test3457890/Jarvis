@@ -1,7 +1,7 @@
 """Choose the assistant for a single turn without another model call."""
 import re
 
-CHOICES = ("auto", "jarvis", "tuki", "both")
+CHOICES = ("auto", "jarvis", "tuki", "safety", "scrooge", "cap_ai", "both")
 TUKI_NAME = "TUKI"
 TUKI_FULL_NAME = "Technical Utility for Knowledge and Insight"
 
@@ -12,7 +12,7 @@ _TUKI_NAME_QUESTION = re.compile(
 
 
 def display_name(assistant):
-    return TUKI_NAME if assistant == "tuki" else "Jarvis"
+    return {"tuki": TUKI_NAME, "safety": "Safety", "scrooge": "Scrooge", "cap_ai": "CAP AI"}.get(assistant, "Jarvis")
 
 
 def tuki_name_question(text, assistant):
@@ -22,7 +22,11 @@ def tuki_name_question(text, assistant):
 
 _TUKI_PREFIX = re.compile(r"^(?:hey\s+)?tuki\b[\s,:.!?-]*", re.I)
 _TUKI_SUFFIX = re.compile(r",\s*tuki[.!?]*$", re.I)
+_SAFETY_PREFIX = re.compile(r"^(?:hey\s+)?safety\b[\s,:.!?-]*", re.I)
+_SCROOGE_PREFIX = re.compile(r"^(?:hey\s+)?scrooge\b[\s,:.!?-]*", re.I)
+_CAP_PREFIX = re.compile(r"^(?:hey\s+)?cap(?:\s+ai)?\b[\s,:.!?-]*", re.I)
 _JARVIS_PREFIX = re.compile(r"^jarvis:\s*", re.I)
+_SCROOGE_TOPIC = re.compile(r"\b(?:paper[- ]?trad\w*|portfolio|budget(?:ing)?|cashflow|stock(?:s)?|ticker)\b", re.I)
 _WAKE_PREFIX = re.compile(r"^(?:hey\s+)?(?:jarvis|jarvus|jervis|travis)\b[\s,]+", re.I)
 _EDITING = re.compile(
     r"^(?:(?:can|could|would|will) you\s+|please\s+)*"
@@ -49,18 +53,22 @@ _TECHNICAL = re.compile(
 def route(text, preference="auto", mode="everyday"):
     """Return the assistant name and the addressed request."""
     for pattern, assistant in ((_TUKI_PREFIX, "tuki"), (_TUKI_SUFFIX, "tuki"),
-                               (_JARVIS_PREFIX, "jarvis")):
+                               (_SAFETY_PREFIX, "safety"), (_SCROOGE_PREFIX, "scrooge"),
+                               (_CAP_PREFIX, "cap_ai"), (_JARVIS_PREFIX, "jarvis")):
         match = pattern.search(text)
         if match:
             return assistant, (text[:match.start()] + text[match.end():]).strip()
     request = _WAKE_PREFIX.sub("", text)
-    if preference in ("jarvis", "tuki"):
+    if preference in ("jarvis", "tuki", "safety", "scrooge", "cap_ai"):
         return preference, request
     if mode in ("coding", "research", "cybersecurity") or request.startswith(("/fix", "/test", "/build", "/search ", "/calc ", "/files", "/diff", "/apply", "/undo",
                                                "/check ", "/read ", "/prs", "/git-status")):
         return "tuki", request
-    if mode != "talk" and not _EDITING.match(request) and (_TECHNICAL.search(request) or FACT_CHECK.search(request)):
-        return "tuki", request
+    if mode != "talk" and not _EDITING.match(request):
+        if _SCROOGE_TOPIC.search(request):
+            return "scrooge", request
+        if _TECHNICAL.search(request) or FACT_CHECK.search(request):
+            return "tuki", request
     return "jarvis", request
 
 

@@ -37,6 +37,14 @@ CODING_TASKS = [
                "tax.py": "RATE = 0.1\n",
                "test_prices.py": "from prices import with_tax\n\n\ndef test_tax():\n    assert round(with_tax(100), 2) == 110.0\n"},
      "target": "prices.py", "request": "apply RATE from tax.py in with_tax"},
+    {"name": "dict-merge",
+     "files": {"config_util.py": "def merge_defaults(user, defaults):\n    return dict(user)\n",
+               "test_config_util.py": "from config_util import merge_defaults\n\n\ndef test_merge():\n    assert merge_defaults({'a': 1}, {'a': 9, 'b': 2}) == {'a': 1, 'b': 2}\n"},
+     "target": "config_util.py", "request": "merge missing keys from defaults into user without overwriting user keys"},
+    {"name": "clamp-range",
+     "files": {"bounds.py": "def clamp(value, low, high):\n    return value\n",
+               "test_bounds.py": "from bounds import clamp\n\n\ndef test_clamp():\n    assert clamp(-5, 0, 10) == 0\n    assert clamp(15, 0, 10) == 10\n    assert clamp(5, 0, 10) == 5\n"},
+     "target": "bounds.py", "request": "clamp value to the inclusive range [low, high]"},
 ]
 
 
@@ -82,7 +90,7 @@ class PeakMemory:
         return {"jarvis_peak_mib": round(self.peak / 2 ** 20, 1), "ollama_peak_mib": round(self.peak_ollama / 2 ** 20, 1)}
 
 
-def measure_reply(brain, assistant, prompt):
+def measure_reply(brain, assistant, prompt, *, phase="warm"):
     measurements, first_sentence = [], {}
     started = time.perf_counter()
 
@@ -95,10 +103,15 @@ def measure_reply(brain, assistant, prompt):
     brain.on_stream = stream
     with PeakMemory() as memory_use:
         answer = brain._chat([{'role': 'user', 'content': prompt}], use_tools=False)
-    return {'assistant': assistant, 'model': brain.model_used,
+    from jarvis import hardware
+    gpus = hardware.detect_gpu()
+    return {'assistant': assistant, 'phase': phase, 'model': brain.model_used,
             'elapsed_seconds': round(time.perf_counter() - started, 3),
             # Time until the first complete sentence, which is when Talk mode starts speaking.
             'first_sentence_seconds': first_sentence.get("seconds"),
+            'reasoning_chars': len(answer.get('thinking') or ''),
+            'visible_chars': len(answer.get('content') or ''),
+            'gpus': gpus,
             'stream_metrics': measurements, 'memory': memory_use.report(),
             'answer': answer.get('content', '')}
 
@@ -175,8 +188,12 @@ def main(argv=None):
         db = memory.Memory()
         try:
             brain = Brain(cfg, db)
-            for assistant, prompt in PROMPTS:
-                report['responses'].append(measure_reply(brain, assistant, prompt))
+            from jarvis import hardware
+            report['hardware'] = hardware.summary()
+            for idx, (assistant, prompt) in enumerate(PROMPTS):
+                report['responses'].append(measure_reply(brain, assistant, prompt, phase="cold" if idx == 0 else "warm"))
+            # Explicit warm repeat of Jarvis prompt to measure steady-state latency
+            report['responses'].append(measure_reply(brain, PROMPTS[0][0], PROMPTS[0][1], phase="warm_repeat"))
             if args.coding:
                 def approve(name):
                     if args.yes:
@@ -190,7 +207,17 @@ def main(argv=None):
         from jarvis.voice import load_whisper
         model = load_whisper(cfg)
         started = time.perf_counter()
-        segments, _ = model.transcribe(args.audio, language='en')
+        audio_input = args.audio
+        if str(args.audio).lower().endswith('.wav'):
+            import wave, numpy as np
+            with wave.open(args.audio, 'rb') as wf:
+                sr = wf.getframerate()
+                pcm = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
+            if sr != 16000 and len(pcm) > 0:
+                idx = np.linspace(0, len(pcm) - 1, int(len(pcm) * 16000 / sr))
+                pcm = np.interp(idx, np.arange(len(pcm)), pcm).astype(np.float32)
+            audio_input = pcm
+        segments, _ = model.transcribe(audio_input, language='en')
         text = ' '.join(segment.text.strip() for segment in segments)
         expected, actual = args.expected.lower().split(), text.lower().split()
         previous = list(range(len(actual) + 1))

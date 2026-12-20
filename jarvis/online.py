@@ -26,7 +26,7 @@ _UPLOAD_TYPES = frozenset(
 
 
 def _search_ready(cfg):
-    return bool(cfg.get("allow_web_search") and secure.has_secret("brave_search_key"))
+    return bool(cfg.get("allow_web_search"))
 
 
 def _query_text(query):
@@ -55,12 +55,60 @@ def _request(req, cfg, purpose):
     raise ValueError("The service returned an oversized response.")
 
 
-@skill("Search Brave for up-to-date public information. Ask before sending the search terms.",
+def _web_search_preview(ctx, query):
+    provider = "Brave" if secure.has_secret("brave_search_key") else "DuckDuckGo (keyless)"
+    return f'send this web search to {provider}: "{_query_text(query)}"'
+
+
+def _duckduckgo_search(ctx, query):
+    req = Request(
+        "https://html.duckduckgo.com/html/?" + urlencode({"q": query}),
+        headers={"User-Agent": "JarvisOfflineAssistant/2.0", "Accept": "text/html"},
+    )
+    try:
+        with net.urlopen(req, ctx.cfg, purpose="duckduckgo_search", allow_redirects=False) as response:
+            raw = response.read(256 * 1024 + 1)
+            if len(raw) > 256 * 1024:
+                raw = raw[:256 * 1024]
+            body = raw.decode("utf-8", errors="replace")
+    except HTTPError as error:
+        raise ValueError(f"DuckDuckGo returned HTTP {error.code}.") from None
+    except URLError:
+        raise ValueError("DuckDuckGo could not be reached.") from None
+
+    links = re.findall(r'<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>(.*?)</a>', body, re.S | re.I)
+    snippets = re.findall(r'<a[^>]+class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</a>|<div[^>]+class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</div>', body, re.S | re.I)
+    lines = []
+    for idx, (href, raw_title) in enumerate(links[:5]):
+        url = html.unescape(href)
+        if "uddg=" in url:
+            from urllib.parse import parse_qs, unquote
+            qs = parse_qs(urlsplit(url).query)
+            if qs.get("uddg"):
+                url = unquote(qs["uddg"][0])
+        try:
+            parsed = urlsplit(url)
+        except ValueError:
+            continue
+        if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None:
+            continue
+        title = _plain(raw_title, 160)
+        raw_snip = ""
+        if idx < len(snippets):
+            raw_snip = snippets[idx][0] or snippets[idx][1]
+        snippet = _plain(raw_snip, 360)
+        lines.append(f"{title}\n{url}\n{snippet}")
+    return "\n\n".join(lines) or "DuckDuckGo returned no results for that query."
+
+
+@skill("Search the web for up-to-date public information (uses Brave if configured, else keyless DuckDuckGo). Ask before sending the search terms.",
        params={"query": ("string", "Short public search query, without private details", True)},
        risky=True, internet=True, untrusted=True, available=_search_ready,
-       preview=lambda ctx, query: f'send this web search to Brave: "{_query_text(query)}"')
+       preview=_web_search_preview)
 def web_search(ctx, query):
     query = _query_text(query)
+    if not secure.has_secret("brave_search_key"):
+        return _duckduckgo_search(ctx, query)
     req = Request(
         f"https://{SEARCH_HOST}/res/v1/web/search?" + urlencode({"q": query, "count": 5}),
         headers={"Accept": "application/json", "X-Subscription-Token": secure.get_secret("brave_search_key")},

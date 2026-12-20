@@ -1,4 +1,4 @@
-"""Settings for Jarvis. Stored as JSON in %APPDATA%\\Jarvis\\config.json."""
+"""Settings for Jarvis. Stored as JSON in %APPDATA%\\Jarvis\\config.json or portable SSD data dir."""
 import json
 import os
 import shutil
@@ -8,7 +8,65 @@ from pathlib import Path
 
 from .assistants import CHOICES
 
-APP_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / "Jarvis"
+PORTABLE_ENV_VAR = "JARVIS_PORTABLE_ROOT"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def portable_root() -> Path | None:
+    """Return the active portable SSD root directory, or None for standard desktop installs."""
+    env_root = os.environ.get(PORTABLE_ENV_VAR, "").strip()
+    if env_root:
+        return Path(env_root).expanduser().resolve()
+    if (REPO_ROOT / "jarvis.portable").exists() or (REPO_ROOT / "portable_data").is_dir():
+        return REPO_ROOT
+    return None
+
+
+def is_portable_mode() -> bool:
+    return portable_root() is not None
+
+
+def portable_layout(root: Path | None = None) -> dict[str, Path]:
+    """Return canonical portable SSD directories without hardcoded drive letters."""
+    base = Path(root).resolve() if root is not None else (portable_root() or REPO_ROOT)
+    return {
+        "root": base,
+        "data": base / "portable_data",
+        "models": base / "models",
+        "knowledge": base / "knowledge",
+        "workspace": base / "workspace",
+        "backups": base / "backups",
+    }
+
+
+def relocate_portable_path(raw_path: str, root: Path | None = None) -> str:
+    """Re-anchor a stored portable path if the external drive mounted under a new drive letter."""
+    clean = str(raw_path or "").strip()
+    if not clean:
+        return clean
+    layout = portable_layout(root)
+    p = Path(clean)
+    if p.exists():
+        return str(p)
+    raw_parts = [seg for seg in clean.replace("\\", "/").split("/") if seg]
+    lower_parts = [seg.lower() for seg in raw_parts]
+    for key in ("portable_data", "models", "knowledge", "workspace", "backups"):
+        if key in lower_parts:
+            idx = lower_parts.index(key)
+            suffix = Path(*raw_parts[idx + 1:]) if idx + 1 < len(raw_parts) else Path()
+            target_base = layout["data"] if key == "portable_data" else layout[key]
+            return str(target_base / suffix)
+    return clean
+
+
+def resolve_app_dir() -> Path:
+    root = portable_root()
+    if root is not None:
+        return portable_layout(root)["data"]
+    return Path(os.environ.get("APPDATA", str(Path.home()))) / "Jarvis"
+
+
+APP_DIR = resolve_app_dir()
 CONFIG_PATH = APP_DIR / "config.json"
 
 MODES = ("everyday", "coding", "research", "cybersecurity", "briefing", "talk")
@@ -23,9 +81,9 @@ DEFAULTS = {
     "stream_replies": True,
     "assistant": "auto",
     "everyday_model": "qwen3:4b",
-    "technical_keep_alive": 0,
-    "everyday_keep_alive": "2m",
-    "embed_keep_alive": "2m",
+    "technical_keep_alive": "5m",
+    "everyday_keep_alive": "5m",
+    "embed_keep_alive": "5m",
     "memory_embeddings": True,
     "performance_profile": "standard",
     "system_performance_profile": "balanced",  # lightweight | balanced | command_center
@@ -132,6 +190,12 @@ DEFAULTS = {
     "github_upload_repo": "",
     "github_upload_branch": "main",
     "notes_dir": str(APP_DIR / "notes"),
+    "knowledge_dir": str(portable_layout()["knowledge"] if is_portable_mode() else (APP_DIR / "knowledge")),
+    "models_dir": str(portable_layout()["models"] if is_portable_mode() else (APP_DIR / "models")),
+    "backups_dir": str(portable_layout()["backups"] if is_portable_mode() else (APP_DIR / "backups")),
+    "portable_mode": is_portable_mode(),
+    "inference_network_isolation": True,
+    "disable_telemetry": True,
     "document_folders": [],
     # Optional local search index. Off unless explicitly enabled in Setup.
     "document_index_enabled": False,
@@ -146,7 +210,7 @@ DEFAULTS = {
     "honorific": "sir",
     # Coding
     "coder_model": "qwen2.5-coder:7b",
-    "code_dir": str(Path.home() / "Documents" / "Jarvis Code"),
+    "code_dir": str(portable_layout()["workspace"] if is_portable_mode() else (Path.home() / "Documents" / "Jarvis Code")),
     # Planning
     "work_hours": [8, 22],
     "study_block_minutes": 50,
@@ -202,6 +266,11 @@ def load() -> dict:
     for key, limit in VOICE_LIMITS.items():
         if type(cfg.get(key)) is not int or not 0 <= cfg[key] <= limit:
             cfg[key] = DEFAULTS[key]
+    if is_portable_mode():
+        cfg["portable_mode"] = True
+        for path_key in ("notes_dir", "code_dir", "knowledge_dir", "models_dir", "backups_dir"):
+            if cfg.get(path_key):
+                cfg[path_key] = relocate_portable_path(cfg[path_key])
     save(cfg)  # writes any new default keys
     Path(cfg["notes_dir"]).mkdir(parents=True, exist_ok=True)
     return cfg
@@ -237,8 +306,8 @@ PERFORMANCE_PROFILES = {
         "model": "qwen3:8b", "everyday_model": "qwen3:4b",
         "coder_model": "qwen2.5-coder:7b", "num_ctx": 8192,
         "whisper_model": "small.en", "memory_embeddings": True,
-        "everyday_keep_alive": "2m", "technical_keep_alive": 0,
-        "embed_keep_alive": "2m",
+        "everyday_keep_alive": "5m", "technical_keep_alive": "5m",
+        "embed_keep_alive": "5m",
     },
     "low-memory": {
         "model": "qwen3:4b", "everyday_model": "qwen3:4b",

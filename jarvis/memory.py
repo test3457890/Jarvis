@@ -323,6 +323,25 @@ class Memory:
             self.db.commit()
         return [t for _, t in matches]
 
+    def backfill_embeddings(self, limit: int = 50) -> int:
+        """Compute embeddings for facts saved while offline or after edits."""
+        if not self.embed:
+            return 0
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT id, text FROM facts WHERE embedding IS NULL ORDER BY id DESC LIMIT ?",
+                (max(1, min(int(limit), 200)),),
+            ).fetchall()
+        updated = 0
+        for fid, text in rows:
+            vec = self.embed(text)
+            if not vec:
+                break
+            with self._lock, self.db:
+                self.db.execute("UPDATE facts SET embedding=? WHERE id=?", (json.dumps(vec), fid))
+            updated += 1
+        return updated
+
     def recall(self, query: str, k: int = 5, project: str = "") -> list:
         self.purge_expired()
         with self._lock:
@@ -338,15 +357,18 @@ class Memory:
         q_words = _words(query)
         scored = []
         for text, emb, proj in rows:
-            score = len(q_words & _words(text)) * 0.15
-            if qvec and emb:
-                score += _cosine(qvec, json.loads(emb))
+            overlap = len(q_words & _words(text))
+            kw_score = (overlap / max(1, len(q_words))) * 0.55 if q_words else 0.0
+            has_vec = bool(qvec and emb)
+            vec_score = _cosine(qvec, json.loads(emb)) if has_vec else 0.0
+            score = kw_score + vec_score
             if project and proj == project and score > 0:
                 score += 0.1  # boost facts scoped to the active project
-            scored.append((score, text))
+            item_threshold = 0.45 if has_vec else 0.15
+            if score >= item_threshold:
+                scored.append((score, text))
         scored.sort(reverse=True)
-        threshold = 0.45 if qvec else 0.15
-        return [t for s, t in scored[:k] if s >= threshold]
+        return [t for _, t in scored[:k]]
 
     # ---------- reminders ----------
     def add_reminder(self, due: float, text: str) -> int:

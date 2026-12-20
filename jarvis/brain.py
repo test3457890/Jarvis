@@ -7,11 +7,11 @@ import time
 import urllib.error
 import urllib.request
 
-from . import agents, assistants, cloudprovider, coder, fastpath, filejobs, localprovider, net, online, planner, providers, secure, sentinel, skills, voice_profile
+from . import agents, alignment, assistants, cloudprovider, coder, domains, fastpath, filejobs, localprovider, net, online, planner, providers, secure, sentinel, skills, voice_profile
 
 _YES = re.compile(r"^\W*(yes|yeah|yep|yup|sure|do it|confirm(ed)?|go ahead|affirmative|please do|ok(ay)?)\b", re.I)
 _NO = re.compile(r"^\W*(no|nope|cancel|stop|don'?t|never ?mind|abort)\b", re.I)
-_THINK = re.compile(r"<think>.*?</think>", re.S)
+_THINK = re.compile(r"<think>.*?</think>|^.*?</think>\s*", re.S)
 
 
 class OllamaError(RuntimeError):
@@ -42,6 +42,7 @@ class Brain:
         self.on_metrics = lambda values: None
         self.conversation_id = "default"
         self.last_trace = None
+        self.alignment_guard = alignment.AlignmentGuard()
         self.history = memory.recent_messages(cfg.get("history_turns", 12), conversation_id=self.conversation_id)
 
     # ------------------------------------------------------------ Ollama plumbing
@@ -118,9 +119,17 @@ class Brain:
             raise OllamaError("Stopped by the user.")
         if final.get("done_reason") == "length" and calls:
             raise OllamaError("The model reached its output limit during a tool call. No tools were run.")
+        eval_count = final.get("eval_count")
+        eval_ns = final.get("eval_duration") or 0
+        load_ns = final.get("load_duration") or 0
+        tps = round(eval_count / (eval_ns / 1e9), 2) if (eval_count and eval_ns > 0) else None
         self.on_metrics({"model": payload["model"], "first_token_seconds": first,
                          "response_seconds": round(time.perf_counter() - started, 3),
-                         "output_tokens": final.get("eval_count")})
+                         "output_tokens": eval_count,
+                         "prompt_tokens": final.get("prompt_eval_count"),
+                         "tokens_per_second": tps,
+                         "load_seconds": round(load_ns / 1e9, 3) if load_ns else None,
+                         "thinking_chars": len(thinking)})
         return {**final, "message": {"role": "assistant", "content": content,
                                      "thinking": thinking, "tool_calls": calls}}
 
@@ -159,15 +168,21 @@ class Brain:
         technical = self.assistant == "tuki"
         primary = self.cfg["model"]
         everyday = self.cfg.get("everyday_model") or primary
-        model = primary if technical or everyday in self._missing_models else everyday
+        last_user = next((m.get("content", "") for m in reversed(messages) if isinstance(m, dict) and m.get("role") == "user"), "")
+        selected, _ = providers.select_local_model(self.cfg, last_user, assistant=self.assistant)
+        model = primary if selected in self._missing_models else selected
         for _ in range(5):
             self.model_used = model
             payload = {"model": model, "messages": messages, "stream": self.cfg.get("stream_replies", True),
-                       "keep_alive": self.cfg.get("technical_keep_alive", 0) if technical else self.cfg.get("everyday_keep_alive", "2m"),
+                       "keep_alive": self.cfg.get("technical_keep_alive", "5m") if technical else self.cfg.get("everyday_keep_alive", "5m"),
                        "options": {"temperature": 0.3 if technical else 0.6,
                                    "num_ctx": self.cfg.get("num_ctx", 8192)}}
             if use_tools and model not in self._no_tools:
                 tools = skills.tool_schemas(self.cfg)
+                profile = agents.PROFILES.get(self.assistant)
+                if profile and profile.allowed_tools:
+                    allowed = set(profile.allowed_tools)
+                    tools = [tool for tool in tools if tool["function"]["name"] in allowed]
                 if self.fact_check:
                     tools = [tool for tool in tools if tool["function"]["name"] in
                              ("web_search", "search_library", "calculate", "read_source", "check_sources")]
@@ -247,12 +262,20 @@ class Brain:
                          "a line 'Confidence: high, medium or low' and one short reason, and say plainly "
                          "when you are unsure or could not check something. For code, prefer small "
                          "focused changes and say how to test them.")
+        elif self.assistant == "safety":
+            lines.append(agents.PROFILES["safety"].system_guidance)
+        elif self.assistant == "scrooge":
+            lines.append(agents.PROFILES["scrooge"].system_guidance)
         else:
             lines.append("You are answering as Jarvis. For spelling and grammar, preserve the user's "
                          "meaning and style and return the corrected text. Keep ordinary explanations brief.")
-        facts = self.memory.recall(user_text, k=5, project=cfg.get("active_project", ""))
-        if facts:
-            lines.append("Things you remember about the user: " + " | ".join(facts))
+        profile = agents.PROFILES.get(self.assistant)
+        mem_scope = profile.memory_scope if profile else "shared"
+        if mem_scope != "none":
+            proj_filter = cfg.get("active_project", "")
+            facts = self.memory.recall(user_text, k=5, project=proj_filter)
+            if facts:
+                lines.append("Things you remember about the user: " + " | ".join(facts))
         if mode != "talk":
             lines.append("When the user tells you a lasting personal fact or preference, save it "
                          "with the remember tool.")
@@ -265,6 +288,9 @@ class Brain:
         with self._lock:
             self.cancelled.clear()
             self.ctx.injection_seen = False
+            halted, halt_reason = self.alignment_guard.is_halted()
+            if halted:
+                return f"Execution halted by safety circuit breaker: {halt_reason}"
             self.assistant, command = assistants.route(
                 user_text.strip(), self.cfg.get("assistant", "auto"), self.cfg.get("mode", "everyday")
             )
@@ -678,6 +704,14 @@ class Brain:
             if answer_no:
                 return "Cancelled. Nothing was done."
 
+        if self.assistant == "scrooge":
+            try:
+                from . import scrooge
+                scrooge.check_scrooge_compliance(user_text)
+                domains.check_domain_access(self.cfg, "finance", write=False)
+            except PermissionError as exc:
+                return str(exc)
+
         messages = [{"role": "system", "content": self._system_prompt(user_text, room_context)}]
         messages += self.history
         messages.append({"role": "user", "content": user_text})
@@ -685,7 +719,10 @@ class Brain:
             if self.cfg.get("mode") == "talk":
                 msg = self._chat(messages, use_tools=False)
                 return _THINK.sub("", msg.get("content", "")).strip() or "I'm listening."
-            for _ in range(6):  # up to 6 rounds of tool use
+            profile = agents.PROFILES.get(self.assistant)
+            step_budget = profile.max_steps if profile else 6
+            turn_tracker = alignment.TurnTracker()
+            for _ in range(step_budget):  # bounded tool rounds per assistant profile
                 msg = self._chat(messages, use_tools=True)
                 calls = msg.get("tool_calls") or []
                 if not calls:
@@ -702,13 +739,25 @@ class Brain:
                         except ValueError:
                             args = {}
                     name = fn.get("name", "")
-                    if self.fact_check and name not in ("web_search", "search_library", "calculate", "read_source", "check_sources"):
+                    profile = agents.PROFILES.get(self.assistant)
+                    if profile and not profile.allow_tools:
+                        result = f"{profile.name} does not have tool execution permission."
+                    elif profile and profile.allowed_tools and name not in profile.allowed_tools:
+                        result = f"Tool '{name}' is outside {profile.name}'s permitted tool scope."
+                    elif self.fact_check and name not in ("web_search", "search_library", "calculate", "read_source", "check_sources"):
                         result = "Fact-checking only has access to evidence and the calculator."
                     elif skills.SKILLS.get(name, {}).get("manual"):
                         result = "This action is only available directly to the user."
                     else:
-                        result = skills.run(self.ctx, name, args)
-                        self.tools_used.append(name)
+                        try:
+                            is_risky = bool(skills.SKILLS.get(name, {}).get("risky"))
+                            turn_tracker.validate(self.alignment_guard, name, args, is_risky=is_risky)
+                            result = skills.run(self.ctx, name, args)
+                            self.tools_used.append(name)
+                        except alignment.AlignmentViolationError as exc:
+                            self.ctx.pending = None
+                            self.ctx.on_pending(None)
+                            return str(exc)
                     if self.ctx.pending and self.ctx.pending["name"] == "web_search":
                         if self.fact_check:
                             last_answer = next((m["content"] for m in reversed(self.history)
