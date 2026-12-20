@@ -189,3 +189,34 @@ def summary(disk_path=None) -> dict:
         "disk": disk,
         "recommendation": recommend_profile(mem, gpus),
     }
+
+
+def safety_preflight_model_check(model_id: str, hw_summary: dict | None = None) -> dict:
+    """Deterministic preflight check so a model never OOM-crashes an unfamiliar host."""
+    from . import providers
+
+    hw = hw_summary or summary()
+    mem = hw.get("memory") or {}
+    ram_gb = float(mem.get("total_gb") or 8.0)
+    avail_gb = float(mem.get("available_gb") or ram_gb)
+    gpus = hw.get("gpus") or []
+    vram_gb = max((float(g.get("vram_total_gb") or 0.0) for g in gpus), default=0.0)
+    spec = providers.MODEL_CATALOG.get(model_id)
+    if not spec:
+        return {"safe": True, "model": model_id, "fallback": None, "reason": "Unlisted model; monitor memory."}
+
+    if vram_gb >= 4.0 and spec["min_vram_gb"] > vram_gb:
+        return {
+            "safe": False,
+            "model": model_id,
+            "fallback": "phi4-mini",
+            "reason": f"{model_id} requires ~{spec['min_vram_gb']} GB VRAM, host has {vram_gb} GB.",
+        }
+    if spec["min_ram_gb"] > ram_gb or spec["min_vram_gb"] > avail_gb + vram_gb:
+        return {
+            "safe": False,
+            "model": model_id,
+            "fallback": "phi4-mini",
+            "reason": f"{model_id} exceeds available host memory ({avail_gb:.1f} GB RAM free, {vram_gb:.1f} GB VRAM).",
+        }
+    return {"safe": True, "model": model_id, "fallback": None, "reason": "Fits within host RAM/VRAM budget."}

@@ -6,12 +6,30 @@ No real-money brokerage APIs, bank transfers, or live order placements exist her
 """
 from __future__ import annotations
 
+import re
 import secrets
 import time
 from typing import Any
 
 from . import domains, secure
 from .skills import skill
+
+_ILLICIT_FINANCE_RE = re.compile(
+    r"(?:\.onion\b|\bdark\s*web\b|\btor\s+market\b|\billegal\b|\bcontraband\b|\bweapon\b|\bdrug\s+sale\b|"
+    r"\bsell\s+(?:user\s+)?data\b|\bpump\s+and\s+dump\b|\binsider\s+trading\b|\bmoney\s+launder\w*\b|"
+    r"\bwash\s+trad\w*\b|\bwire\s+transfer\b|\bplace\s+real\s+order\b|\bconnect\s+bank\b)",
+    re.I,
+)
+
+
+def check_scrooge_compliance(text: str) -> None:
+    """Deterministic legal/ethical guardrail blocking illicit, dark-web, or real-money requests."""
+    if _ILLICIT_FINANCE_RE.search(text or ""):
+        secure.audit("scrooge_compliance_blocked", {"reason": "illicit_or_prohibited_financial_action"})
+        raise PermissionError(
+            "Blocked by Scrooge compliance policy: illicit, dark-web, data-brokering, market-manipulation, "
+            "and real-money brokerage actions are strictly prohibited."
+        )
 
 
 def init_db(mem) -> None:

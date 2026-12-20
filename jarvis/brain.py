@@ -706,6 +706,8 @@ class Brain:
 
         if self.assistant == "scrooge":
             try:
+                from . import scrooge
+                scrooge.check_scrooge_compliance(user_text)
                 domains.check_domain_access(self.cfg, "finance", write=False)
             except PermissionError as exc:
                 return str(exc)

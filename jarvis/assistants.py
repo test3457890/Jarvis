@@ -1,7 +1,7 @@
 """Choose the assistant for a single turn without another model call."""
 import re
 
-CHOICES = ("auto", "jarvis", "tuki", "safety", "scrooge", "both")
+CHOICES = ("auto", "jarvis", "tuki", "safety", "scrooge", "cap_ai", "both")
 TUKI_NAME = "TUKI"
 TUKI_FULL_NAME = "Technical Utility for Knowledge and Insight"
 
@@ -12,7 +12,7 @@ _TUKI_NAME_QUESTION = re.compile(
 
 
 def display_name(assistant):
-    return {"tuki": TUKI_NAME, "safety": "Safety", "scrooge": "Scrooge"}.get(assistant, "Jarvis")
+    return {"tuki": TUKI_NAME, "safety": "Safety", "scrooge": "Scrooge", "cap_ai": "CAP AI"}.get(assistant, "Jarvis")
 
 
 def tuki_name_question(text, assistant):
@@ -24,6 +24,7 @@ _TUKI_PREFIX = re.compile(r"^(?:hey\s+)?tuki\b[\s,:.!?-]*", re.I)
 _TUKI_SUFFIX = re.compile(r",\s*tuki[.!?]*$", re.I)
 _SAFETY_PREFIX = re.compile(r"^(?:hey\s+)?safety\b[\s,:.!?-]*", re.I)
 _SCROOGE_PREFIX = re.compile(r"^(?:hey\s+)?scrooge\b[\s,:.!?-]*", re.I)
+_CAP_PREFIX = re.compile(r"^(?:hey\s+)?cap(?:\s+ai)?\b[\s,:.!?-]*", re.I)
 _JARVIS_PREFIX = re.compile(r"^jarvis:\s*", re.I)
 _SCROOGE_TOPIC = re.compile(r"\b(?:paper[- ]?trad\w*|portfolio|budget(?:ing)?|cashflow|stock(?:s)?|ticker)\b", re.I)
 _WAKE_PREFIX = re.compile(r"^(?:hey\s+)?(?:jarvis|jarvus|jervis|travis)\b[\s,]+", re.I)
@@ -53,12 +54,12 @@ def route(text, preference="auto", mode="everyday"):
     """Return the assistant name and the addressed request."""
     for pattern, assistant in ((_TUKI_PREFIX, "tuki"), (_TUKI_SUFFIX, "tuki"),
                                (_SAFETY_PREFIX, "safety"), (_SCROOGE_PREFIX, "scrooge"),
-                               (_JARVIS_PREFIX, "jarvis")):
+                               (_CAP_PREFIX, "cap_ai"), (_JARVIS_PREFIX, "jarvis")):
         match = pattern.search(text)
         if match:
             return assistant, (text[:match.start()] + text[match.end():]).strip()
     request = _WAKE_PREFIX.sub("", text)
-    if preference in ("jarvis", "tuki", "safety", "scrooge"):
+    if preference in ("jarvis", "tuki", "safety", "scrooge", "cap_ai"):
         return preference, request
     if mode in ("coding", "research", "cybersecurity") or request.startswith(("/fix", "/test", "/build", "/search ", "/calc ", "/files", "/diff", "/apply", "/undo",
                                                "/check ", "/read ", "/prs", "/git-status")):
