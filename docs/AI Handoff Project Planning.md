@@ -24,11 +24,11 @@
 
 - Branch: `feature/opt-in-project-planning-workspace`
 - Baseline `main` SHA: `e1372a16f4078c08d162d18be645e03b25409d2c`
-- Feature commit SHA: pending commit.
+- Feature commit SHA: `d062cbffeb4b6df304c35b4ce8456d433cc7d35d`
 
 ## Pull request link
 
-- Pending Draft PR creation after push.
+- Draft PR #57: https://github.com/test3457890/Jarvis/pull/57
 
 ## Tests performed and actual results
 
@@ -40,6 +40,7 @@
 
 - Module-level backend workspace only in this phase; HUD panel controls are intentionally deferred for a separate UI PR.
 - Windows installer/updater/DPAPI integration tests and 8 GB Windows hardware benchmarks run on `windows-latest` / physical hardware, not on this Linux VM.
+- GitHub reported 1 pre-existing high Dependabot vulnerability on `main` (`security/dependabot/1`), left untouched outside this feature PR.
 
 ## Exact next steps
 
