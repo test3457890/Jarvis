@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from .assistants import CHOICES
+from . import platform_compat
 
 PORTABLE_ENV_VAR = "JARVIS_PORTABLE_ROOT"
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -63,7 +64,7 @@ def resolve_app_dir() -> Path:
     root = portable_root()
     if root is not None:
         return portable_layout(root)["data"]
-    return Path(os.environ.get("APPDATA", str(Path.home()))) / "Jarvis"
+    return platform_compat.app_dir()
 
 
 APP_DIR = resolve_app_dir()
@@ -80,7 +81,21 @@ DEFAULTS = {
     "mode": "everyday",
     "stream_replies": True,
     "assistant": "auto",
-    "everyday_model": "qwen3:4b",
+    "pc_health_enabled": True,
+    "pc_health_profile": "balanced",
+    "pc_health_gpu_temp_warn_c": 78,
+    "pc_health_gpu_temp_pause_c": 84,
+    "pc_health_cpu_high_pct": 88,
+    "pc_health_battery_eco_pct": 40,
+    "pc_health_idle_unload_minutes": 5,
+    "pc_health_active_hours": [7, 23],
+    "pc_health_respect_active_hours": False,
+    "pc_health_max_backups": 10,
+    "pc_health_max_audit_mb": 10,
+    "pc_health_scheduled_restart_hours": 168,
+    "us_models_only": True,
+    "dynamic_model_selection": True,
+    "everyday_model": "nemotron-3.5-bolt:e4b",
     "technical_keep_alive": "5m",
     "everyday_keep_alive": "5m",
     "embed_keep_alive": "5m",
@@ -127,7 +142,7 @@ DEFAULTS = {
     "language": "en-GB",
     "standing_instructions": "",
     # Local language model served by Ollama (must support tool calling).
-    "model": "qwen3:8b",
+    "model": "granite3.3:8b",
     # Small local model used to turn memories into vectors for smarter recall.
     "embed_model": "nomic-embed-text",
     "ollama_url": "http://127.0.0.1:11434",
@@ -209,7 +224,7 @@ DEFAULTS = {
     "num_ctx": 8192,
     "honorific": "sir",
     # Coding
-    "coder_model": "qwen2.5-coder:7b",
+    "coder_model": "granite-code:8b",
     "code_dir": str(portable_layout()["workspace"] if is_portable_mode() else (Path.home() / "Documents" / "Jarvis Code")),
     # Planning
     "work_hours": [8, 22],
@@ -271,6 +286,7 @@ def load() -> dict:
         for path_key in ("notes_dir", "code_dir", "knowledge_dir", "models_dir", "backups_dir"):
             if cfg.get(path_key):
                 cfg[path_key] = relocate_portable_path(cfg[path_key])
+    cfg["us_models_only"] = True
     save(cfg)  # writes any new default keys
     Path(cfg["notes_dir"]).mkdir(parents=True, exist_ok=True)
     return cfg
@@ -303,15 +319,15 @@ def save(cfg: dict) -> None:
 
 PERFORMANCE_PROFILES = {
     "standard": {
-        "model": "qwen3:8b", "everyday_model": "qwen3:4b",
-        "coder_model": "qwen2.5-coder:7b", "num_ctx": 8192,
+        "model": "granite3.3:8b", "everyday_model": "nemotron-3.5-bolt:e4b",
+        "coder_model": "granite-code:8b", "num_ctx": 8192,
         "whisper_model": "small.en", "memory_embeddings": True,
         "everyday_keep_alive": "5m", "technical_keep_alive": "5m",
         "embed_keep_alive": "5m",
     },
     "low-memory": {
-        "model": "qwen3:4b", "everyday_model": "qwen3:4b",
-        "coder_model": "qwen2.5-coder:1.5b", "num_ctx": 2048,
+        "model": "phi4-mini", "everyday_model": "phi4-mini",
+        "coder_model": "granite-code:3b", "num_ctx": 2048,
         "whisper_model": "base.en", "memory_embeddings": False,
         "everyday_keep_alive": 0, "technical_keep_alive": 0,
         "embed_keep_alive": 0,
@@ -321,6 +337,8 @@ PERFORMANCE_PROFILES = {
 
 def apply_profile(cfg, profile):
     """Return explicit model and memory settings while preserving personal settings."""
+    if profile == "portable-2tb":
+        return {**cfg, **PERFORMANCE_PROFILES["standard"], "performance_profile": profile, "dynamic_model_selection": True, "us_models_only": True}
     if profile not in PERFORMANCE_PROFILES:
         raise ValueError("Choose standard or low-memory.")
     return {**cfg, **PERFORMANCE_PROFILES[profile], "performance_profile": profile}

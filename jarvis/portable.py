@@ -62,11 +62,30 @@ def bootstrap_portable_ssd(root: str | Path) -> dict[str, Any]:
         "  python -m jarvis %*\r\n"
         ")\r\n"
     )
-    launcher.write_text(launcher_body, encoding="utf-8")
+    launcher_body = launcher_body.replace("setlocal\r\n", 'setlocal\r\ncd /d "%~dp0"\r\n')
+    launcher.write_bytes(launcher_body.encode("utf-8"))
+    shell = """#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+cd "$ROOT"
+export JARVIS_PORTABLE_ROOT="$ROOT" OLLAMA_MODELS="$ROOT/models"
+export OLLAMA_HOST=127.0.0.1:11434 OLLAMA_NO_CLOUD=1 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 DO_NOT_TRACK=1
+if [[ -x "$ROOT/.venv/bin/python" ]]; then
+  exec "$ROOT/.venv/bin/python" -m jarvis "$@"
+fi
+exec python3 -m jarvis "$@"
+"""
+    launchers = {"windows": str(launcher)}
+    for system, name in (("macos", "Jarvis-Portable.command"), ("linux", "Jarvis-Portable.sh")):
+        target = base / name
+        target.write_text(shell, encoding="utf-8")
+        target.chmod(0o755)
+        launchers[system] = str(target)
     return {
         "root": str(base),
         "marker": str(marker),
         "launcher": str(launcher),
+        "launchers": launchers,
         "directories": {k: str(v) for k, v in layout.items()},
     }
 
@@ -307,3 +326,13 @@ def safe_shutdown_and_prepare_eject(mem, app_dir: str | Path, backups_dir: str |
     if vault is not None:
         vault.lock()
     return {"safe_to_eject": True, "backup": backup, "vault_locked": vault.is_locked() if vault else None}
+
+
+def portable_model_bundle_plan(capacity_gb=2000):
+    from . import providers, setupwizard
+    if not 1 <= capacity_gb <= 2000:
+        raise ValueError("Portable capacity must be 1 to 2000 GB")
+    models = list(setupwizard.PROFILE_DOWNLOADS["portable-2tb"]["models"])
+    details = providers.estimate_model_storage(models)
+    return {**details, "capacity_gb":capacity_gb, "fits":details["total_disk_gb"] <= capacity_gb,
+            "note":"Plan only; actual downloads require explicit setup approval and sufficient disk space."}

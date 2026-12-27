@@ -20,6 +20,9 @@ def test_auto_and_manual_routing():
 def test_profiles_choose_different_models_and_share_context(isolated_app, monkeypatch):
     cfg, db, _, _ = isolated_app
     brain = Brain(cfg, db)
+    monkeypatch.setattr(brain,"installed_models",lambda:[cfg["everyday_model"],cfg["model"],"phi4-mini"])
+    monkeypatch.setattr("jarvis.hardware.summary",lambda:{"memory":{"total_gb":32,"available_gb":24},"gpus":[]})
+    monkeypatch.setattr("jarvis.pc_health.evaluate_health",lambda cfg:{"state":"optimal"})
     payloads = []
 
     def post(path, payload, timeout=300):
@@ -39,6 +42,9 @@ def test_profiles_choose_different_models_and_share_context(isolated_app, monkey
 def test_missing_everyday_model_falls_back_and_reports_it(isolated_app, monkeypatch):
     cfg, db, _, _ = isolated_app
     brain = Brain(cfg, db)
+    monkeypatch.setattr(brain,"installed_models",lambda:[cfg["everyday_model"],cfg["model"],"phi4-mini"])
+    monkeypatch.setattr("jarvis.hardware.summary",lambda:{"memory":{"total_gb":32,"available_gb":24},"gpus":[]})
+    monkeypatch.setattr("jarvis.pc_health.evaluate_health",lambda cfg:{"state":"optimal"})
 
     def post(path, payload):
         if payload["model"] == cfg["everyday_model"]:
@@ -48,7 +54,7 @@ def test_missing_everyday_model_falls_back_and_reports_it(isolated_app, monkeypa
     monkeypatch.setattr(brain, "_post", post)
     assert brain.ask("Hello there") == "Fallback answer"
     assert brain.assistant == "jarvis"
-    assert brain.model_used == cfg["model"]
+    assert brain.model_used == "phi4-mini"
 
 
 def test_fact_check_reuses_confirmed_sources_without_tools(isolated_app, monkeypatch):
@@ -59,6 +65,9 @@ def test_fact_check_reuses_confirmed_sources_without_tools(isolated_app, monkeyp
         {"title": "Evidence", "url": "https://example.org/", "description": "A supporting snippet"}
     ]}})
     brain = Brain(cfg, db)
+    monkeypatch.setattr(brain,"installed_models",lambda:[cfg["everyday_model"],cfg["model"],"phi4-mini"])
+    monkeypatch.setattr("jarvis.hardware.summary",lambda:{"memory":{"total_gb":32,"available_gb":24},"gpus":[]})
+    monkeypatch.setattr("jarvis.pc_health.evaluate_health",lambda cfg:{"state":"optimal"})
     brain.history = [{"role": "assistant", "content": "The previous claim"}]
 
     def post(path, payload):
@@ -83,6 +92,9 @@ def test_fact_check_reuses_confirmed_sources_without_tools(isolated_app, monkeyp
 def test_tuki_answers_name_questions_without_a_model(isolated_app, monkeypatch):
     cfg, db, _, _ = isolated_app
     brain = Brain(cfg, db)
+    monkeypatch.setattr(brain,"installed_models",lambda:[cfg["everyday_model"],cfg["model"],"phi4-mini"])
+    monkeypatch.setattr("jarvis.hardware.summary",lambda:{"memory":{"total_gb":32,"available_gb":24},"gpus":[]})
+    monkeypatch.setattr("jarvis.pc_health.evaluate_health",lambda cfg:{"state":"optimal"})
     monkeypatch.setattr(brain, "_chat", lambda *args: pytest.fail("name lookup used the model"))
     for question in ("What does TUKI stand for?", "What does each letter in TUKI stand for?",
                      "Tuki, what does your name stand for?"):
@@ -95,6 +107,9 @@ def test_tuki_calculator_and_file_search_work_offline(isolated_app, monkeypatch)
     cfg["search_folders"] = [str(app_dir)]
     (app_dir / "budget draft.txt").write_text("sample", encoding="utf-8")
     brain = Brain(cfg, db)
+    monkeypatch.setattr(brain,"installed_models",lambda:[cfg["everyday_model"],cfg["model"],"phi4-mini"])
+    monkeypatch.setattr("jarvis.hardware.summary",lambda:{"memory":{"total_gb":32,"available_gb":24},"gpus":[]})
+    monkeypatch.setattr("jarvis.pc_health.evaluate_health",lambda cfg:{"state":"optimal"})
     monkeypatch.setattr(brain, "_chat", lambda *args: pytest.fail("offline commands used the model"))
 
     assert brain.ask("/calc (12.5*3)/4 + 2^8").endswith("265.375")

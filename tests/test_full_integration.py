@@ -41,52 +41,23 @@ def test_hardware_summary_and_recommendations():
     assert "recommendation" in info
     low = hardware.recommend_profile({"total_gb": 8.0}, [])
     assert low["profile"] == "low-memory"
-    assert low["coder_model"] == "qwen2.5-coder:1.5b"
+    assert low["coder_model"] == "granite-code:3b"
     high = hardware.recommend_profile({"total_gb": 32.0}, [{"vram_total_gb": 16.0}])
     assert high["profile"] == "standard"
-    assert "GPU" in high["tier"]
+    assert high["inference_backend"] == "nvidia_cuda"
 
 
 def test_cloud_provider_requires_explicit_opt_in_and_confirmation(isolated_app, monkeypatch):
     cfg, db, ctx, _ = isolated_app
-    # Off by default; host must be blocked in net allowlist.
+    cfg.update(allow_internet_tools=True, allow_cloud_provider=True, privacy_mode="hybrid", cloud_provider="openai", cloud_model="gpt-4o-mini")
+    monkeypatch.setattr(secure,"has_secret",lambda _:True)
+    monkeypatch.setattr(net,"urlopen",lambda *a,**k:pytest.fail("Forbidden cloud network request"))
     assert not cloudprovider.ready(cfg)
     with pytest.raises(net.NetworkBlockedError):
-        net.check_url("https://api.openai.com/v1/chat/completions", cfg)
-
-    # Configure key + opt-in + internet
-    secrets = {"cloud_openai_key": "sk-test-secret"}
-    monkeypatch.setattr(secure, "get_secret", lambda name, default="": secrets.get(name, default))
-    monkeypatch.setattr(secure, "has_secret", lambda name: bool(secrets.get(name)))
-    cfg.update(allow_internet_tools=True, allow_cloud_provider=True, cloud_provider="openai", cloud_model="gpt-4o-mini")
-    assert cloudprovider.ready(cfg)
-    assert net.check_url("https://api.openai.com/v1/chat/completions", cfg)
-
-    # Must NEVER be exposed to model tool calling (manual only)
+        net.check_url("https://api.openai.com/v1/chat/completions",cfg)
+    with pytest.raises(PermissionError):
+        cloudprovider.ask(cfg,"Summarize TCP handshakes")
     assert "cloud_ask" not in {s["function"]["name"] for s in skills.tool_schemas(cfg)}
-
-    brain = Brain(cfg, db)
-    sent = []
-
-    def fake_urlopen(req, settings, timeout=60, purpose="", allow_redirects=False):
-        sent.append(req)
-        assert purpose == "cloud_openai" and not allow_redirects
-        return io.BytesIO(json.dumps({"choices": [{"message": {"content": "Verified cloud reply."}}]}).encode())
-
-    monkeypatch.setattr(net, "urlopen", fake_urlopen)
-    prompt_reply = brain.ask("/cloud Summarize TCP handshakes")
-    assert "api.openai.com" in prompt_reply and "confirm cloud" in prompt_reply
-    assert brain.ctx.pending and brain.ctx.pending["name"] == "cloud_ask"
-    assert not sent
-
-    # Plain "yes" is rejected for cloud confirmation
-    assert "confirm cloud" in brain.ask("yes")
-    assert not sent
-
-    # Explicit phrase confirms and runs
-    result = brain.ask("confirm cloud")
-    assert "Verified cloud reply." in result
-    assert len(sent) == 1
 
 
 def test_local_provider_sse_streaming_and_bearer_auth(isolated_app, monkeypatch):
@@ -121,7 +92,7 @@ def test_local_provider_sse_streaming_and_bearer_auth(isolated_app, monkeypatch)
     thread.start()
     try:
         cfg.update(chat_provider="openai_local", local_chat_url=f"http://127.0.0.1:{port}",
-                   local_chat_model="local-test", local_chat_stream=True)
+                   local_chat_model="phi4-mini", local_chat_stream=True)
         monkeypatch.setattr(secure, "get_secret", lambda name, default="": "local-secret-tok" if name == "local_chat_api_key" else default)
         streamed = []
         metrics = []

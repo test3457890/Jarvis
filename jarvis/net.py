@@ -114,15 +114,7 @@ def allowed_endpoints(cfg: dict) -> set[tuple[str, str, int]]:
             ha_ep = _parse_endpoint(ha_url)
             if ha_ep:
                 allowed.add(ha_ep)
-        if cfg.get("allow_cloud_provider") and not (
-            str(cfg.get("privacy_mode") or "hybrid").strip().lower() == "local" and "privacy_mode" in cfg
-        ):
-            from . import cloudprovider
-            found = cloudprovider.configured_provider(cfg)
-            if found:
-                ep = _parse_endpoint(found[1]["endpoint"])
-                if ep:
-                    allowed.add(ep)
+        # Cloud inference endpoints are excluded by the mandatory US open-weight policy.
 
     return allowed
 

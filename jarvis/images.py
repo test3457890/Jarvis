@@ -70,6 +70,8 @@ def _local_request(cfg, setting, route, payload, timeout):
 
 
 def describe(cfg, encoded, question):
+    from . import providers
+    providers.require_us_model(cfg.get("vision_model"), "vision")
     prompt = _text(question or "Describe this image and point out any uncertainty.", 500)
     image = _image(_base64(encoded), 1536)
     result = _local_request(cfg, "vision_url", "/api/chat", {

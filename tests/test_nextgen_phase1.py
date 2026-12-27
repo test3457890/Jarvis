@@ -55,7 +55,7 @@ def test_providers_catalog_and_local_privacy_mode(monkeypatch):
     # Local-only privacy mode MUST block cloud providers everywhere
     assert cloudprovider.ready(cfg) is False
     assert ("https", "api.groq.com", 443) not in net.allowed_endpoints(cfg)
-    with pytest.raises(ValueError, match="privacy_mode"):
+    with pytest.raises(PermissionError, match="policy"):
         cloudprovider.ask(cfg, "hello")
 
     summary = providers.health_summary(cfg, probe_local=False)
@@ -66,8 +66,8 @@ def test_providers_catalog_and_local_privacy_mode(monkeypatch):
 
     # Switching to hybrid unlocks explicit per-request allowlist
     cfg["privacy_mode"] = "hybrid"
-    assert cloudprovider.ready(cfg) is True
-    assert ("https", "api.groq.com", 443) in net.allowed_endpoints(cfg)
+    assert cloudprovider.ready(cfg) is False
+    assert ("https", "api.groq.com", 443) not in net.allowed_endpoints(cfg)
 
 
 def test_custom_openai_cloud_provider_requires_https_and_key(monkeypatch):

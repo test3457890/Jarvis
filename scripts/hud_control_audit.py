@@ -144,7 +144,7 @@ def audit(app, cfg, code, files, url):
             page.locator("input[name=wizard-profile][value=low-memory]").check()
             page.locator("#wizard-budget").fill("1")
             page.locator("#wizard-budget").dispatch_event("change")
-            expect(page.locator("#wizard-plan")).to_contain_text("qwen2.5-coder:1.5b")
+            expect(page.locator("#wizard-plan")).to_contain_text("granite-code:3b")
             expect(page.locator("#wizard-warnings")).to_contain_text("budget")
             page.screenshot(path=OUT / "audit-wizard.png")
 

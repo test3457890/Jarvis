@@ -86,8 +86,8 @@ def test_real_kokoro_onnx_inference_and_speaker_worker_integration(tmp_path):
 
     # Verify inference failure triggers controlled fallback to windows_sapi
     bad_cfg = dict(cfg, jarvis_speech_engine="qwen3_tts")
-    fb = speech_engines.synthesize_to_wav(bad_cfg, "Fallback check.", assistant="jarvis", out_path=tmp_path / "fb.wav", engine_override="qwen3_tts", allow_fallback=True)
-    assert fb["engine"] == "windows_sapi" and fb["fallback_used"] is True
+    with pytest.raises(PermissionError, match="policy"):
+        speech_engines.synthesize_to_wav(bad_cfg, "Blocked check.", assistant="jarvis", out_path=tmp_path / "fb.wav", engine_override="qwen3_tts", allow_fallback=True)
     voice_runtime.CLIENT.shutdown()
 
 

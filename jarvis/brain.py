@@ -7,7 +7,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import agents, alignment, assistants, cloudprovider, coder, domains, fastpath, filejobs, localprovider, net, online, planner, providers, secure, sentinel, skills, voice_profile
+from . import hardware, pc_health, agents, alignment, assistants, cloudprovider, coder, domains, fastpath, filejobs, localprovider, net, online, planner, providers, secure, sentinel, skills, voice_profile
 
 _YES = re.compile(r"^\W*(yes|yeah|yep|yup|sure|do it|confirm(ed)?|go ahead|affirmative|please do|ok(ay)?)\b", re.I)
 _NO = re.compile(r"^\W*(no|nope|cancel|stop|don'?t|never ?mind|abort)\b", re.I)
@@ -47,6 +47,20 @@ class Brain:
 
     # ------------------------------------------------------------ Ollama plumbing
     def _post(self, path, payload, timeout=300):
+        if path in ("/api/chat", "/api/embed"):
+            try:
+                providers.require_us_model(payload.get("model"), "embedding" if path == "/api/embed" else None)
+            except PermissionError as exc:
+                raise OllamaError(str(exc)) from None
+            if self.cfg.get("chat_provider", "ollama") == "ollama" and not net.local_image_endpoint(self.cfg.get("ollama_url", "")):
+                raise OllamaError("Only numeric loopback Ollama is approved.")
+            if self.cfg.get("chat_provider", "ollama") == "openai_local":
+                try:
+                    providers.require_us_model(self.cfg.get("local_chat_model"))
+                except PermissionError as exc:
+                    raise OllamaError(str(exc)) from None
+                if payload.get("model") != self.cfg.get("local_chat_model"):
+                    raise OllamaError("Local provider must use selected approved model.")
         if self.cfg.get("chat_provider", "ollama") not in ("ollama", "openai_local"):
             raise OllamaError("Unknown chat provider. Select a supported local provider in Setup.")
         if path == "/api/chat" and self.cfg.get("chat_provider") == "openai_local":
@@ -62,7 +76,7 @@ class Brain:
                                      headers={"Content-Type": "application/json"})
         started = time.perf_counter()
         try:
-            with net.urlopen(req, self.cfg, timeout=timeout, purpose="ollama") as r:
+            with net.urlopen(req, self.cfg, timeout=timeout, purpose="ollama", allow_redirects=False, bypass_proxy=True) as r:
                 if payload.get("stream"):
                     return self._read_stream(r, payload, started=started)
                 return json.loads(r.read().decode())
@@ -135,9 +149,14 @@ class Brain:
 
     def installed_models(self) -> list:
         if self.cfg.get("chat_provider") == "openai_local":
-            return localprovider.models(self.cfg)
+            providers.require_us_model(self.cfg.get("local_chat_model"))
+            return [m for m in localprovider.models(self.cfg) if m == self.cfg.get("local_chat_model")]
+        if self.cfg.get("chat_provider", "ollama") != "ollama":
+            raise OllamaError("Unknown chat provider. Select approved local provider.")
+        if not net.local_image_endpoint(self.cfg.get("ollama_url", "")):
+            raise OllamaError("Only numeric loopback Ollama is approved.")
         req = urllib.request.Request(self.cfg["ollama_url"].rstrip("/") + "/api/tags")
-        with net.urlopen(req, self.cfg, timeout=5, purpose="ollama_tags") as r:
+        with net.urlopen(req, self.cfg, timeout=5, purpose="ollama_tags", allow_redirects=False, bypass_proxy=True) as r:
             return [m["name"] for m in json.loads(r.read().decode()).get("models", [])]
 
     def embed(self, text):
@@ -157,6 +176,20 @@ class Brain:
         """Plain chat with any installed model (used by the coding skills)."""
         payload = {"model": model or self.cfg["model"], "messages": messages, "stream": False,
                    "keep_alive": self.cfg.get("technical_keep_alive", 0), "options": {"temperature": 0.2, "num_ctx": self.cfg.get("num_ctx", 12288)}}
+        selected = payload["model"]
+        if not providers.is_us_model(selected):
+            raise OllamaError("Coding model is not approved.")
+        try:
+            installed = self.installed_models()
+        except (OSError, ValueError) as exc:
+            raise OllamaError("Unable to inspect installed coding models.") from exc
+        coding_cfg = {**self.cfg, "mode":"coding", "coder_model":selected}
+        hw = hardware.summary()
+        hw["pc_health"] = pc_health.evaluate_health(self.cfg)
+        self.model_selection = providers.select_model_for_hardware(coding_cfg, hw, installed, "", self.assistant)
+        if not self.model_selection["model"]:
+            raise OllamaError(self.model_selection["reason"])
+        payload["model"] = self.model_selection["model"]
         result = self._post("/api/chat", payload, timeout=600)
         if result.get("done_reason") == "length":
             raise OllamaError("The coding model reached its output limit. Try a smaller change.")
@@ -169,12 +202,20 @@ class Brain:
         primary = self.cfg["model"]
         everyday = self.cfg.get("everyday_model") or primary
         last_user = next((m.get("content", "") for m in reversed(messages) if isinstance(m, dict) and m.get("role") == "user"), "")
-        selected, _ = providers.select_local_model(self.cfg, last_user, assistant=self.assistant)
-        model = primary if selected in self._missing_models else selected
+        try:
+            installed = [m for m in self.installed_models() if m not in self._missing_models]
+        except (OSError, ValueError, OllamaError) as exc:
+            raise OllamaError(f"Unable to inspect installed models; chat paused: {exc}") from exc
+        hw = hardware.summary()
+        hw["pc_health"] = pc_health.evaluate_health(self.cfg)
+        self.model_selection = providers.select_model_for_hardware(self.cfg, hw, installed, last_user, self.assistant)
+        model = self.model_selection["model"]
+        if not model or not providers.is_us_model(model):
+            raise OllamaError(self.model_selection["reason"])
         for _ in range(5):
             self.model_used = model
             payload = {"model": model, "messages": messages, "stream": self.cfg.get("stream_replies", True),
-                       "keep_alive": self.cfg.get("technical_keep_alive", "5m") if technical else self.cfg.get("everyday_keep_alive", "5m"),
+                       "keep_alive": pc_health.effective_keep_alive(self.cfg, self.cfg.get("technical_keep_alive", "5m") if technical else self.cfg.get("everyday_keep_alive", "5m")),
                        "options": {"temperature": 0.3 if technical else 0.6,
                                    "num_ctx": self.cfg.get("num_ctx", 8192)}}
             if use_tools and model not in self._no_tools:
@@ -196,7 +237,11 @@ class Brain:
                 reason = str(error).lower()
                 if model == everyday and model != primary and "model" in reason and "not found" in reason:
                     self._missing_models.add(model)
-                    model = primary
+                    installed = [m for m in installed if m != model]
+                    self.model_selection = providers.select_model_for_hardware(self.cfg, hw, installed, last_user, self.assistant)
+                    model = self.model_selection["model"]
+                    if not model:
+                        raise OllamaError("Selected model disappeared and no approved fitting model remains.")
                 elif "think" in payload and "think" in reason:
                     self._no_think.add(model)
                 elif "tools" in payload and "tool" in reason and "support" in reason:

@@ -23,7 +23,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from . import config, net
+from . import config, net, providers
 
 GB = 1000 ** 3
 STATE_NAME = "setup-state.json"
@@ -31,19 +31,23 @@ STATE_NAME = "setup-state.json"
 # Approximate download sizes in bytes. Ollama reports the real size of installed models
 # and the wizard prefers those numbers. Figures here are planning estimates only.
 MODELS = {
-    "qwen3:8b": {"bytes": int(5.2 * GB), "role": "TUKI technical model"},
-    "qwen3:4b": {"bytes": int(2.5 * GB), "role": "Jarvis everyday model"},
-    "qwen2.5-coder:7b": {"bytes": int(4.7 * GB), "role": "Coding model"},
-    "qwen2.5-coder:1.5b": {"bytes": int(1.0 * GB), "role": "Coding model (low memory)"},
+    "granite3.3:8b": {"bytes": int(4.9 * GB), "role": "TUKI technical model"},
+    "nemotron-3.5-bolt:e4b": {"bytes": int(7.9 * GB), "role": "Jarvis everyday model"},
+    "granite-code:8b": {"bytes": int(4.6 * GB), "role": "Coding model"},
+    "granite-code:3b": {"bytes": int(2.0 * GB), "role": "Coding model (low memory)"},
+    "phi4-mini": {"bytes": int(2.5 * GB), "role": "Low-memory chat"},
+    "gpt-oss:20b": {"bytes": int(13.8 * GB), "role": "High-memory technical"},
+    "nemotron-3.5-lightning": {"bytes": int(20 * GB), "role": "High-memory technical"},
     "nomic-embed-text": {"bytes": int(0.27 * GB), "role": "Memory recall embeddings"},
     "gemma3:4b": {"bytes": int(3.3 * GB), "role": "Image lookup (optional)"},
 }
 WHISPER = {"small.en": int(0.49 * GB), "base.en": int(0.15 * GB), "tiny.en": int(0.08 * GB)}
 
 PROFILE_DOWNLOADS = {
-    "standard": {"models": ["qwen3:4b", "qwen3:8b", "qwen2.5-coder:7b", "nomic-embed-text"], "whisper": "small.en"},
-    "low-memory": {"models": ["qwen3:4b", "qwen2.5-coder:1.5b"], "whisper": "base.en"},
+    "standard": {"models": ["nemotron-3.5-bolt:e4b", "granite3.3:8b", "granite-code:8b", "nomic-embed-text"], "whisper": "small.en"},
+    "low-memory": {"models": ["phi4-mini", "granite-code:3b"], "whisper": "base.en"},
 }
+PROFILE_DOWNLOADS["portable-2tb"] = {"models": list(MODELS), "whisper": "small.en"}
 OPTIONAL_MODELS = ("gemma3:4b",)
 
 SHARED_CACHE_NOTE = (
@@ -182,6 +186,7 @@ def plan(cfg, choices):
     installed = installed_ollama(cfg)
     items = []
     for name in dict.fromkeys(selected):
+        providers.require_us_model(name)
         present = installed is not None and name in installed
         size = installed[name] if present and installed[name] else MODELS[name]["bytes"]
         items.append({"kind": "ollama", "name": name, "role": MODELS[name]["role"], "bytes": size,
@@ -298,6 +303,7 @@ def _run(cfg, pull, fetch_whisper):
 
             try:
                 if step["kind"] == "ollama":
+                    providers.require_us_model(step["name"])
                     pull(cfg, step["name"], progress)
                 else:
                     fetch_whisper(step["name"])
@@ -318,6 +324,9 @@ def _run(cfg, pull, fetch_whisper):
 
 
 def _pull_ollama(cfg, name, progress):
+    providers.require_us_model(name)
+    if not net.local_image_endpoint(cfg.get("ollama_url")):
+        raise PermissionError("Only numeric loopback Ollama downloads are allowed.")
     payload = json.dumps({"model": name, "stream": True}).encode()
     request = urllib.request.Request(cfg["ollama_url"].rstrip("/") + "/api/pull", data=payload,
                                      headers={"Content-Type": "application/json"})

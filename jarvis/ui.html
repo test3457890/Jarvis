@@ -421,7 +421,7 @@
       <button type="button" data-ws="settings" aria-pressed="false">Settings</button>
     </nav>
     <nav id="command-nav" aria-label="Command Center tools">
-      <button type="button" data-panel="vitals-panel">Vitals</button><button type="button" data-panel="providers-panel">Providers</button>
+      <button type="button" data-panel="scrooge-panel">Money Mode</button><button type="button" data-panel="pchealth-panel">PC Health</button><button type="button" data-panel="vitals-panel">Vitals</button><button type="button" data-panel="providers-panel">Providers</button>
       <button type="button" data-panel="audit-ops-panel">Audit &amp; Undo</button><button type="button" data-panel="runs-panel">Runs &amp; Monitors</button>
       <button type="button" data-panel="pro-geo-panel">Pro &amp; Geospatial</button><button type="button" data-panel="planner">Plan</button>
       <button type="button" data-panel="knowledge">Research</button><button type="button" data-panel="workflows">Workflows</button>
@@ -565,7 +565,7 @@
       <button id="setup-load" type="button">Load current setup</button>
       <button id="wizard-open" type="button">Open setup wizard</button>
       <form id="setup-form">
-        <label>Performance<select id="setup-profile"><option value="standard">Standard</option><option value="low-memory">Low memory</option></select></label>
+        <label>Performance<select id="setup-profile"><option value="standard">Standard</option><option value="low-memory">Low memory</option><option value="portable-2tb">Portable 2 TB</option></select></label>
         <label>Document folders, one per line<textarea id="setup-folders" rows="3"></textarea></label>
         <label class="inline"><input type="checkbox" id="setup-index"> Keep a local search index of selected documents. Uncheck to delete it.</label>
         <label class="inline"><input type="checkbox" id="setup-ocr"> Read scanned PDFs and images in document search with local OCR (Tesseract)</label>
@@ -614,6 +614,38 @@
       </div>
       <div id="hardware-summary" class="hint"></div>
       <div id="audio-devices-list" class="hint"></div>
+    </details>
+    <section id="resume-banner" hidden role="status">
+      <h3>Welcome Back - Resume Last Session</h3>
+      <button id="session-resume" type="button">Resume last session</button>
+      <button id="session-dismiss" type="button">Dismiss</button>
+    </section>
+    <details id="scrooge-panel" name="assistant-tools">
+      <summary>Money Mode (local, simulated)</summary>
+      <button id="finance-enable" type="button">Enable Finance Mode</button>
+      <button id="finance-disable" type="button">Disable Finance Mode</button>
+      <button id="finance-refresh" type="button">Refresh</button>
+      <pre id="finance-summary" role="status"></pre>
+      <form id="finance-ledger"><label>Type <select name="kind"><option>income</option><option>expense</option></select></label>
+        <label>Amount <input name="amount" type="number" min="0.01" step="0.01" required></label>
+        <label>Category <input name="category"></label><label>Note <input name="note"></label>
+        <label><input name="recurring" type="checkbox"> Recurring monthly</label><button>Record entry</button></form>
+      <label>Local finance action <select id="finance-action">
+        <option value="create_order">Create order</option><option value="add_bill">Add bill</option><option value="create_goal">Create savings goal</option>
+        <option value="create_portfolio">Create simulated portfolio</option><option value="simulate_trade">Simulate trade</option>
+        <option value="portfolio_analytics">Portfolio analytics</option><option value="export_ledger_csv">Export CSV</option>
+        <option value="import_budget_csv">Import CSV</option><option value="backtest_sma_csv">Backtest CSV</option>
+      </select></label>
+      <label>Parameters (JSON object) <textarea id="finance-args" rows="4">{}</textarea></label>
+      <button id="finance-run" type="button">Run local action</button><pre id="finance-result" role="status"></pre>
+    </details>
+    <details id="pchealth-panel" name="assistant-tools"><summary>PC Health</summary>
+      <button id="health-refresh" type="button">Refresh measurements</button>
+      <button id="health-unload" type="button">Unload Ollama models from VRAM</button>
+      <button id="health-hygiene" type="button">Rotate old logs and backups</button>
+      <button id="watchdog-pause" type="button">Pause watchdog (intentional stop)</button>
+      <button id="watchdog-clear" type="button">Clear watchdog pause</button>
+      <pre id="health-result" role="status"></pre>
     </details>
     <details id="vitals-panel" name="assistant-tools">
       <summary>System vitals &amp; processes</summary>
@@ -757,13 +789,13 @@
           <label>Device <select id="vs-device"><option value="auto">Auto</option><option value="cpu">CPU</option><option value="gpu">GPU</option></select></label>
         </div>
         <div class="ft-row">
-          <label>Jarvis Engine <select id="vs-jarvis-engine"><option value="auto">Auto (Profile)</option><option value="kokoro_onnx">Kokoro ONNX</option><option value="kokoro">Kokoro PyTorch</option><option value="qwen3_tts">Qwen3-TTS</option><option value="chatterbox">Chatterbox</option><option value="piper">Piper CLI</option><option value="windows_sapi">Windows SAPI5</option></select></label>
+          <label>Jarvis Engine <select id="vs-jarvis-engine"><option value="auto">Auto (Profile)</option><option value="kokoro_onnx">Kokoro ONNX</option><option value="kokoro">Kokoro PyTorch</option><option value="chatterbox">Chatterbox</option><option value="piper">Piper CLI</option><option value="windows_sapi">Windows SAPI5</option></select></label>
           <label>Jarvis Voice <select id="vs-jarvis-voice"><option value="bm_george">George (British Refined)</option><option value="bm_daniel">Daniel (British Crisp)</option><option value="bm_fable">Fable (British Warm)</option><option value="bm_lewis">Lewis (British Formal)</option></select></label>
           <label>WPM <input id="vs-jarvis-rate" type="number" min="100" max="320" value="185" style="max-width:5rem"></label>
           <label>Pitch <input id="vs-jarvis-pitch" type="number" min="0.5" max="1.5" step="0.05" value="1.0" style="max-width:4.5rem"></label>
         </div>
         <div class="ft-row">
-          <label>TUKI Engine <select id="vs-tuki-engine"><option value="auto">Auto (Profile)</option><option value="kokoro_onnx">Kokoro ONNX</option><option value="kokoro">Kokoro PyTorch</option><option value="qwen3_tts">Qwen3-TTS</option><option value="chatterbox">Chatterbox</option><option value="piper">Piper CLI</option><option value="windows_sapi">Windows SAPI5</option></select></label>
+          <label>TUKI Engine <select id="vs-tuki-engine"><option value="auto">Auto (Profile)</option><option value="kokoro_onnx">Kokoro ONNX</option><option value="kokoro">Kokoro PyTorch</option><option value="chatterbox">Chatterbox</option><option value="piper">Piper CLI</option><option value="windows_sapi">Windows SAPI5</option></select></label>
           <label>TUKI Voice <select id="vs-tuki-voice"><option value="bf_emma">Emma (British Analytical)</option><option value="bf_isabella">Isabella (British Warm)</option><option value="af_bella">Bella (Technical Crisp)</option><option value="af_heart">Heart (Natural)</option></select></label>
           <label>WPM <input id="vs-tuki-rate" type="number" min="100" max="320" value="200" style="max-width:5rem"></label>
           <label>Pitch <input id="vs-tuki-pitch" type="number" min="0.5" max="1.5" step="0.05" value="1.05" style="max-width:4.5rem"></label>
@@ -986,6 +1018,7 @@
     <fieldset><legend>2. Performance profile and models</legend>
       <label><input type="radio" name="wizard-profile" value="standard" checked> Standard (16 GB memory or more recommended)</label>
       <label><input type="radio" name="wizard-profile" value="low-memory"> 8 GB low memory (smaller models, shorter context)</label>
+      <label><input type="radio" name="wizard-profile" value="portable-2tb"> Portable 2 TB model bundle</label>
       <label><input type="checkbox" id="wizard-image-model"> Add the optional image lookup model (gemma3:4b)</label>
       <label>Storage budget in GB <input type="number" id="wizard-budget" min="1" max="2000" step="1" placeholder="No limit"></label>
       <table aria-describedby="wizard-space"><thead><tr><th scope="col">Download</th><th scope="col">Used for</th><th scope="col">Size</th><th scope="col">Status</th></tr></thead>
@@ -3132,6 +3165,26 @@ $('vs-cancel').onclick = async () => {
   const res = await api('/api/voice-studio', {action:'cancel'});
   $('vs-status').textContent = res.error || 'Cancelled active neural speech synthesis.';
 };
+// Local finance, hardware health, and explicit session recovery.
+function showLocalResult(id,value){ $(id).textContent=JSON.stringify(value,null,2); }
+async function refreshFinance(){ showLocalResult('finance-summary',await api('/api/scrooge')); }
+$('finance-refresh').onclick=refreshFinance;
+$('finance-enable').onclick=async()=>{showLocalResult('finance-result',await api('/api/scrooge',{action:'enable'})); await refreshFinance();};
+$('finance-disable').onclick=async()=>{await api('/api/scrooge',{action:'disable'}); await refreshFinance();};
+$('finance-ledger').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);showLocalResult('finance-result',await api('/api/scrooge',{action:'record_ledger_entry',args:{kind:f.get('kind'),amount:Number(f.get('amount')),category:f.get('category'),note:f.get('note'),recurring:f.has('recurring')}}));await refreshFinance();};
+const financeExamples={create_order:{name:'',quantity:1,unit_cost:0,sale_price:1},add_bill:{name:'',amount:1,due_day:1},create_goal:{name:'',target:100},create_portfolio:{name:'Paper portfolio',starting_cash:10000},simulate_trade:{portfolio_id:'',symbol:'',side:'BUY',qty:1,price:1},portfolio_analytics:{portfolio_id:''},export_ledger_csv:{},import_budget_csv:{text:'kind,amount,category,month\n'},backtest_sma_csv:{text:'date,close\n',short:5,long:20}};
+$('finance-action').onchange=()=>{$('finance-args').value=JSON.stringify(financeExamples[$('finance-action').value],null,2);};
+$('finance-action').onchange();
+$('finance-run').onclick=async()=>{try{showLocalResult('finance-result',await api('/api/scrooge',{action:$('finance-action').value,args:JSON.parse($('finance-args').value)}));await refreshFinance();}catch(e){$('finance-result').textContent=String(e);}};
+$('health-refresh').onclick=async()=>showLocalResult('health-result',await api('/api/pc-health'));
+$('health-unload').onclick=async()=>showLocalResult('health-result',await api('/api/pc-health',{action:'unload_vram'}));
+$('health-hygiene').onclick=async()=>showLocalResult('health-result',await api('/api/pc-health',{action:'ssd_hygiene'}));
+$('watchdog-pause').onclick=async()=>showLocalResult('health-result',await api('/api/session',{action:'intentional_stop'}));
+$('watchdog-clear').onclick=async()=>showLocalResult('health-result',await api('/api/session',{action:'clear_stop'}));
+$('session-resume').onclick=async()=>{const x=await api('/api/session',{action:'resume'});if(x.resumed){$('resume-banner').hidden=true;const target=$(x.workspace_tab);if(target instanceof HTMLDetailsElement)target.open=true;}};
+$('session-dismiss').onclick=async()=>{await api('/api/session',{action:'dismiss'});$('resume-banner').hidden=true;};
+api('/api/session').then(x=>{$('resume-banner').hidden=!x.resume_offer;}).catch(()=>{});
+document.querySelectorAll('details[name="assistant-tools"]').forEach(d=>d.addEventListener('toggle',()=>{if(d.open)api('/api/session',{action:'checkpoint',workspace_tab:d.id}).catch(()=>{});}));
 </script>
 </body>
 </html>

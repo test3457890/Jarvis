@@ -31,15 +31,18 @@ def test_hardware_inference_backend_detection():
     rec = hardware.recommend_profile({"total_gb": 32.0}, [{"name": "Quadro RTX 5000", "vram_total_gb": 16.0}])
     assert rec["inference_backend"] == "nvidia_cuda"
     assert any("nemotron" in m for m in rec["candidate_families"])
-    assert any("qwen" in m for m in rec["candidate_families"])
+    assert all(providers.is_us_model(m) for m in rec["candidate_families"])
 
 
 def test_brain_wires_complexity_routing_and_enforces_agent_tool_scope(isolated_app, monkeypatch):
     cfg, db, _, _ = isolated_app
-    cfg["everyday_model"] = "qwen3:4b"
-    cfg["model"] = "qwen3:8b"
+    cfg["everyday_model"] = "nemotron-3.5-bolt:e4b"
+    cfg["model"] = "granite3.3:8b"
     brain = Brain(cfg, db)
     monkeypatch.setattr(brain, "embed", lambda _: None)
+    monkeypatch.setattr(brain, "installed_models", lambda:[cfg["everyday_model"],cfg["model"],"phi4-mini"])
+    monkeypatch.setattr("jarvis.hardware.summary",lambda:{"memory":{"total_gb":32,"available_gb":24},"gpus":[]})
+    monkeypatch.setattr("jarvis.pc_health.evaluate_health",lambda cfg:{"state":"optimal"})
 
     seen_models = []
 
@@ -53,7 +56,7 @@ def test_brain_wires_complexity_routing_and_enforces_agent_tool_scope(isolated_a
     brain.ask("Tell me a short joke about robots.")
     # Complex analytical prompt -> smart tier (primary model) even for Jarvis
     brain.ask("Please analyze and compare the concurrency architecture tradeoffs in Python async vs Rust.")
-    assert seen_models == ["qwen3:4b", "qwen3:8b"]
+    assert seen_models == ["nemotron-3.5-bolt:e4b", "granite3.3:8b"]
 
     # Deterministic enforcement: reviewer profile forbids tools outside the LLM
     brain.assistant = "reviewer"

@@ -99,6 +99,11 @@ def serve(app, port: int):
         def do_GET(self):
             if not self._host_ok():
                 return self._json({"error": "forbidden"}, 403)
+            if self.path == "/api/health":
+                origin=self.headers.get("Origin")
+                if origin and origin not in allowed_origins:
+                    return self._json({"error":"forbidden"},403)
+                return self._json({"ok":True,"service":"jarvis"})
             if self.path == "/":
                 theme = app.cfg.get("theme")
                 mode = app.cfg.get("mode")
@@ -180,7 +185,11 @@ def serve(app, port: int):
                 return
             if not self._authed():
                 return self._json({"error": "forbidden"}, 403)
-            if self.path == "/api/state":
+            if self.path in ("/api/scrooge","/api/session","/api/pc-health"):
+                operation={"/api/scrooge":app.scrooge_operation,"/api/session":app.session_operation,"/api/pc-health":app.pc_health_operation}[self.path]
+                try:self._json(operation())
+                except (ValueError,PermissionError,TypeError) as error:self._json({"error":str(error)},403 if isinstance(error,PermissionError) else 400)
+            elif self.path == "/api/state":
                 self._json(app.state())
             elif self.path == "/api/voices":
                 from .voice import installed_voice_names, is_british_voice
@@ -292,7 +301,7 @@ def serve(app, port: int):
                     return self._json({"error": "one content length required; transfer encoding is unsupported"}, 400)
                 length = int(lengths[0])
                 limit = (vision.MAX_FRAME_JSON if self.path == "/api/vision/ocr" else
-                         images.MAX_UPLOAD_JSON if self.path in ("/api/images/lookup", "/api/documents/preview") else 100_000)
+                         images.MAX_UPLOAD_JSON if self.path in ("/api/images/lookup", "/api/documents/preview") else 550_000 if self.path == "/api/scrooge" else 100_000)
                 if not 0 <= length <= limit:
                     self._drain_rejected_body()
                     return self._json({"error": "invalid content length"}, 400)
@@ -307,7 +316,11 @@ def serve(app, port: int):
                 return self._json({"error": "request body timed out"}, 408)
             except ValueError:
                 return self._json({"error": "bad json"}, 400)
-            if self.path == "/api/chat":
+            if self.path in ("/api/scrooge","/api/session","/api/pc-health"):
+                operation={"/api/scrooge":app.scrooge_operation,"/api/session":app.session_operation,"/api/pc-health":app.pc_health_operation}[self.path]
+                try:self._json(operation(data))
+                except (ValueError,PermissionError,TypeError) as error:self._json({"error":str(error)},403 if isinstance(error,PermissionError) else 400)
+            elif self.path == "/api/chat":
                 text = str(data.get("text", "")).strip()[:4000]
                 if not text:
                     return self._json({"error": "empty"}, 400)
