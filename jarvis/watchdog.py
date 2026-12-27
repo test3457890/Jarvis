@@ -1,5 +1,7 @@
 """External process supervisor; manages only the child it started."""
 import json
+import os
+from contextlib import contextmanager
 import subprocess
 import sys
 import time
@@ -39,7 +41,35 @@ def arbiter_stopped(cfg):
     return bool(raw and (Path(raw)/"KILL").exists())
 
 
+@contextmanager
+def supervisor_lock(root):
+    """OS-level exclusive lock; released automatically if the supervisor crashes."""
+    root.mkdir(parents=True,exist_ok=True)
+    stream=(root/"watchdog.lock").open("a+b")
+    try:
+        stream.seek(0)
+        if os.name=="nt":
+            import msvcrt
+            if not stream.read(1):stream.write(b"0");stream.flush()
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(),msvcrt.LK_NBLCK,1)
+        else:
+            import fcntl
+            fcntl.flock(stream.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+        yield
+    finally:
+        stream.close()
+
+
 def run(cfg,no_voice=False):
+    try:
+        with supervisor_lock(config.APP_DIR):
+            return _run(cfg,no_voice)
+    except BlockingIOError:
+        return 0
+
+
+def _run(cfg,no_voice=False):
     root=config.APP_DIR
     stop=root/"watchdog.stop"
     status=root/"watchdog-status.json"
@@ -82,7 +112,7 @@ def run(cfg,no_voice=False):
                     break
                 args=[sys.executable,"-m","jarvis","run","--no-browser"]
                 if no_voice: args.append("--no-voice")
-                proc=subprocess.Popen(args)
+                proc=subprocess.Popen(args,env={**os.environ,"JARVIS_WATCHDOG_CHILD":"1"})
                 starting=time.monotonic()
                 started=starting
                 failed=0

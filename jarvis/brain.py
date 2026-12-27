@@ -173,9 +173,9 @@ class Brain:
             return None
 
     def raw_chat(self, messages, model=None) -> str:
-        """Plain chat with any installed model (used by the coding skills)."""
+        """Plain coding chat with an installed approved model that fits the host."""
         payload = {"model": model or self.cfg["model"], "messages": messages, "stream": False,
-                   "keep_alive": self.cfg.get("technical_keep_alive", 0), "options": {"temperature": 0.2, "num_ctx": self.cfg.get("num_ctx", 12288)}}
+                   "keep_alive": pc_health.effective_keep_alive(self.cfg,self.cfg.get("technical_keep_alive", 0)), "options": {"temperature": 0.2, "num_ctx": self.cfg.get("num_ctx", 12288)}}
         selected = payload["model"]
         if not providers.is_us_model(selected):
             raise OllamaError("Coding model is not approved.")

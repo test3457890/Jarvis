@@ -102,8 +102,8 @@ the model's own knowledge.
 
 | Assistant | Best for | Default Ollama model |
 |---|---|---|
-| Jarvis | Spelling, grammar, reading and summarising, and everyday conversation | `qwen3:4b` |
-| TUKI | Source-backed fact-checking, maths, coding, and finding local files | `qwen3:8b`, with the configured coding model for edits |
+| Jarvis | Spelling, grammar, reading and summarising, and everyday conversation | `nemotron-3.5-bolt:e4b` |
+| TUKI | Source-backed fact-checking, maths, coding, and finding local files | `granite3.3:8b`, with the configured coding model for edits |
 
 In Auto, say “Jarvis, proofread this” or “Tuki, fact-check that.” You can type `Jarvis:` or
 `Tuki:` to select one assistant for a message. Fact-checks that need live search show the
@@ -119,7 +119,7 @@ Try these in the HUD or terminal:
 | Fact-checking | Say “Tuki, fact-check that.” If an enabled search needs to go online, approve the displayed query and inspect the source links. |
 | File search | `/files budget` finds matching filenames in your configured search folders (Documents, Desktop, and Downloads by default). |
 
-Existing installs can run `ollama pull qwen3:4b` to add the everyday model. If that model
+Existing installs can use Setup to download approved models. On a low-memory host use the Phi-4 Mini profile; do not pre-load the larger model unless the hardware budget permits. If that model
 is missing, Jarvis temporarily uses the original main model until you install it and
 restart. Both model choices are configurable with `everyday_model` and `model` in
 `config.json`.

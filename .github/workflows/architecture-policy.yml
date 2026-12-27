@@ -1,0 +1,41 @@
+name: Jarvis architecture policy gates
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  policy:
+    name: All six architecture rules and five verification gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22"
+      - run: python3 -m pip install "pytest>=8,<10" "Pillow>=10.4" "pypdf>=5,<7" "python-docx>=1.1,<2" "numpy>=1.26" "playwright>=1.40" "psutil>=5.9" "pyttsx3>=2.90"
+      - run: python3 -m playwright install --with-deps chromium
+      - name: Gate 1 watchdog shell syntax
+        run: bash -n scripts/install_watchdog_macos.sh && bash -n scripts/install_watchdog_linux.sh
+      - name: Gate 2 HUD syntax and reserved globals
+        run: python3 -m scripts.verify_architecture_policy
+      - name: Gate 3 complete pytest suite
+        run: python3 -m pytest -q
+      - name: Gate 4 Rust policy tests
+        run: cargo test --manifest-path rust/jarvis-core/Cargo.toml
+      - name: Gate 5 Sentinel all checks PASS
+        shell: bash
+        run: |
+          set -euo pipefail
+          export XDG_CONFIG_HOME="$(mktemp -d)"
+          python3 -m jarvis security-audit | tee "$RUNNER_TEMP/jarvis-audit.txt"
+          grep -q '\[PASS\]' "$RUNNER_TEMP/jarvis-audit.txt"
+          if grep -E '\[(WARN|FAIL|INFO)[[:space:]]*\]' "$RUNNER_TEMP/jarvis-audit.txt"; then exit 1; fi

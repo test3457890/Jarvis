@@ -2029,8 +2029,8 @@ function ftRender(items) {
     const pick = el('td'); pick.appendChild(box);
     const name = el('td');
     if (item.type === 'folder') {
-      const open = el('button', 'link', item.name); open.type = 'button';
-      open.onclick = () => ftBrowse(item.path); name.appendChild(open);
+      const folderButton = el('button', 'link', item.name); folderButton.type = 'button';
+      folderButton.onclick = () => ftBrowse(item.path); name.appendChild(folderButton);
     } else name.textContent = item.path.includes('/') && ft.searching ? item.path : item.name;
     row.append(pick, name, el('td', '', item.type === 'link' ? 'link (not followed)' : item.type), el('td', '', ftSize(item.size, item.type)));
     body.appendChild(row);

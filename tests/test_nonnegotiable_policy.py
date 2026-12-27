@@ -115,3 +115,53 @@ def test_pc_health_and_wal(isolated_app):
     copy.deserialize((root/"backups"/name).read_bytes())
     assert copy.execute("PRAGMA integrity_check").fetchone()==("ok",)
     copy.close()
+
+
+def test_real_loopback_policy_boundaries(isolated_app,monkeypatch):
+    import socket,urllib.request,urllib.error,re
+    from jarvis.__main__ import App
+    from jarvis.webui import serve
+    cfg,_,_,_=isolated_app
+    monkeypatch.setattr(setupwizard,"installed_ollama",lambda cfg:{"qwen3:8b":1,"granite3.3:8b":2})
+    app=App(cfg,use_voice=False,start_watchdog=False)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1",0));port=sock.getsockname()[1]
+    server=serve(app,port)
+    base=f"http://127.0.0.1:{port}"
+    def call(path,data=None,headers=None):
+        req=urllib.request.Request(base+path,data=json.dumps(data).encode() if data is not None else None,headers={"Content-Type":"application/json",**(headers or {})})
+        try:
+            with urllib.request.urlopen(req,timeout=5) as resp:return resp.status,json.loads(resp.read())
+        except urllib.error.HTTPError as exc:return exc.code,json.loads(exc.read())
+    try:
+        assert call("/api/health")== (200,{"ok":True,"service":"jarvis"})
+        assert call("/api/health",headers={"Host":"other.invalid"})[0]==403
+        assert call("/api/health",headers={"Origin":"https://other.invalid"})[0]==403
+        assert watchdog.probe(base,"/api/health",cfg)
+        assert not watchdog.probe("http://example.invalid:80","/api/health",cfg)
+        for path in ("/api/scrooge","/api/session","/api/pc-health"):
+            assert call(path)[0]==403
+            assert call(path,{"action":"unknown"})[0]==403
+        html=urllib.request.urlopen(base,timeout=5).read().decode()
+        token=re.search(r'const KEY = "([^"]+)"',html).group(1)
+        auth={"X-Jarvis-Key":token,"Origin":base}
+        assert call("/api/scrooge",headers=auth)==(200,{"enabled":False})
+        assert call("/api/scrooge",{"action":"enable"},auth)[0]==200
+        assert call("/api/scrooge",{"action":"record_ledger_entry","args":{"kind":"income","amount":5}},auth)[0]==200
+        assert call("/api/scrooge",headers=auth)[1]["cashflow"]["income"]==5
+        assert call("/api/session",{"action":"checkpoint","workspace_tab":"scrooge-panel"},auth)[0]==200
+        assert call("/api/pc-health",headers=auth)[0]==200
+        assert call("/api/models",headers=auth)[1]["models"]==[{"name":"granite3.3:8b","disk_bytes":2}]
+        assert call("/api/models",{"role":"model","name":"qwen3:8b"},auth)[0]!=200
+    finally:
+        server.shutdown();server.server_close();app.shutdown();app.memory.db.close()
+
+
+def test_brain_denies_unapproved_before_network(isolated_app,monkeypatch):
+    from jarvis.brain import Brain,OllamaError
+    from jarvis import net
+    cfg,mem,_,_=isolated_app
+    monkeypatch.setattr(net,"urlopen",lambda *a,**k:pytest.fail("Prohibited model invoked"))
+    brain=Brain(cfg,mem)
+    cfg["us_models_only"]=False
+    with pytest.raises(OllamaError):brain._post("/api/chat",{"model":"qwen3:8b"})

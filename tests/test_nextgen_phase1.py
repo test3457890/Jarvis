@@ -84,7 +84,7 @@ def test_custom_openai_cloud_provider_requires_https_and_key(monkeypatch):
     found = cloudprovider.configured_provider(cfg)
     assert found is not None
     assert found[1]["host"] == "llm.example.com"
-    assert ("https", "llm.example.com", 443) in net.allowed_endpoints(cfg)
+    assert ("https", "llm.example.com", 443) not in net.allowed_endpoints(cfg)
 
 
 def test_complexity_classifier_and_cost_estimator():

@@ -366,8 +366,8 @@ def engine_availability(cfg: dict | None = None) -> dict[str, dict]:
         "qwen3_tts": {
             "package_installed": qwen_pkg,
             "model_installed": qwen_model,
-            "ready": qwen_pkg and qwen_model,
-            "reason": "Ready (Qwen3-TTS VoiceDesign)" if (qwen_pkg and qwen_model) else "Optional qwen-tts + local GPU weights not installed.",
+            "ready": False,
+            "reason": "Blocked by mandatory US-only model policy.",
         },
         "chatterbox": {
             "package_installed": chatterbox_pkg,

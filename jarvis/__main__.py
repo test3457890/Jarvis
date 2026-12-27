@@ -12,6 +12,7 @@ import getpass
 import os
 import re
 import secrets
+import signal
 import shutil
 import subprocess
 import sys
@@ -373,6 +374,7 @@ class App:
             if self._turn_lock.locked():raise ValueError("Stop current work before unloading.")
             return pc_health.unload_ollama_models(self.cfg)
         if action=="ssd_hygiene":
+            if self.cfg.get("lockdown"):raise PermissionError("Maintenance blocked during Lockdown.")
             return pc_health.enforce_ssd_hygiene(self.cfg)
         if action=="save":
             profile=data.get("profile")
@@ -405,7 +407,8 @@ class App:
                                if providers.is_us_model(name) and not name.endswith(':latest')][:50],
                     'selected': {key:self.cfg.get(key) for key in ('everyday_model', 'model', 'coder_model', 'embed_model')},
                     'profile': self.cfg.get('performance_profile'), 'context_tokens': self.cfg.get('num_ctx'),
-                    'note': 'Ollama reports disk size, not RAM or speed. Model role compatibility is not verified.'}
+                    'selection': getattr(self.brain,'model_selection',None),
+                    'note': 'Only approved model names are selectable; runtime RAM/VRAM fit is estimated, not guaranteed.'}
 
     def provider_operation(self, data=None):
         with self.brain._lock, self._settings_lock:
@@ -437,9 +440,9 @@ class App:
                     self.emit("toggles", self.state())
                 elif data.get("action") == "models":
                     if self.cfg.get("chat_provider") == "openai_local":
-                        extra["models"] = localprovider.models(self.cfg)
+                        extra["models"] = [m for m in localprovider.models(self.cfg) if providers.is_us_model(m)]
                     else:
-                        extra["models"] = sorted((setupwizard.installed_ollama(self.cfg) or {}).keys())[:100]
+                        extra["models"] = sorted(m for m in (setupwizard.installed_ollama(self.cfg) or {}) if providers.is_us_model(m))[:100]
                 else:
                     raise ValueError("Choose Save provider or List active provider models.")
             return {"provider":self.cfg.get("chat_provider", "ollama"),
@@ -1201,6 +1204,8 @@ class App:
                 for key in ("jarvis_speech_engine", "tuki_speech_engine"):
                     if key in data:
                         val = str(data[key] or "auto").strip().lower()
+                        if val == "qwen3_tts":
+                            raise ValueError("Qwen TTS is prohibited by US-only policy.")
                         if val != "auto" and val not in speech_engines.ENGINES:
                             raise ValueError(f"Unknown speech engine '{val}'.")
                         updated[key] = val
@@ -2182,7 +2187,7 @@ def main(argv=None):
     p.add_argument("--floating", action="store_true", help="open HUD as an always-on-top compact floating assistant (requires pywebview)")
     p.add_argument("--tray", action="store_true", help="enable Windows system tray icon")
     p.add_argument("--hotkeys", action="store_true", help="enable Windows global hotkeys (Ctrl+Alt+J summon, Ctrl+Alt+Backspace kill switch)")
-    p.add_argument("--profile", choices=tuple(config.PERFORMANCE_PROFILES), help="Save a performance profile")
+    p.add_argument("--profile", choices=tuple(config.PERFORMANCE_PROFILES)+("portable-2tb",), help="Save a performance profile")
     args = p.parse_args(argv)
     # Speech models load from the local cache only. The setup wizard downloads them in a
     # separate process. This replaces the setting that Jarvis.bat used to provide.
@@ -2257,6 +2262,8 @@ def main(argv=None):
             on_stop=app.stop,
         )
         tray_icon.start()
+    if os.environ.get("JARVIS_WATCHDOG_CHILD") == "1" and os.name != "nt":
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
         if (args.native or args.floating) and not args.no_browser and platform_compat.host_info()["display"] != "headless":
             from . import native_shell

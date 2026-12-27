@@ -287,6 +287,18 @@ def load() -> dict:
             if cfg.get(path_key):
                 cfg[path_key] = relocate_portable_path(cfg[path_key])
     cfg["us_models_only"] = True
+    from . import providers
+    profile = PERFORMANCE_PROFILES.get(cfg.get("performance_profile"), PERFORMANCE_PROFILES["standard"])
+    replacements = {}
+    for key, role in (("model","reasoning"),("everyday_model","everyday"),("coder_model","coding"),("embed_model","embedding"),("vision_model","vision")):
+        try:
+            providers.require_us_model(cfg.get(key),role)
+        except PermissionError:
+            # Preserve a diagnostic, not old executable model assignments.
+            replacements[key]=str(cfg.get(key) or "")[:120]
+            cfg[key]=profile.get(key,DEFAULTS[key])
+    if replacements:
+        cfg["blocked_previous_model_assignments"]=replacements
     save(cfg)  # writes any new default keys
     Path(cfg["notes_dir"]).mkdir(parents=True, exist_ok=True)
     return cfg
@@ -295,6 +307,7 @@ def load() -> dict:
 def save(cfg: dict) -> None:
     APP_DIR.mkdir(parents=True, exist_ok=True)
     data = {k: v for k, v in cfg.items() if k != "personality"}
+    data["us_models_only"] = True
     with tempfile.NamedTemporaryFile(dir=CONFIG_PATH.parent, mode="w", encoding="utf-8",
                                      delete=False) as stream:
         temporary = Path(stream.name)

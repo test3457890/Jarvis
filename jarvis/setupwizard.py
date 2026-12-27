@@ -175,6 +175,8 @@ def plan(cfg, choices):
     if profile not in PROFILE_DOWNLOADS:
         raise ValueError("Choose Standard or 8 GB low memory.")
     selected = list(PROFILE_DOWNLOADS[profile]["models"])
+    if profile == "portable-2tb" and choices.get("budget_gb") is None:
+        choices = {**choices,"budget_gb":2000}
     for name in choices.get("optional_models") or []:
         if name not in OPTIONAL_MODELS:
             raise ValueError("Unknown optional model.")
