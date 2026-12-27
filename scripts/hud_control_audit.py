@@ -220,6 +220,10 @@ def audit(app, cfg, code, files, url):
             page.locator("#local-chat-url").fill("http://127.0.0.1:8081")
             page.locator("#local-chat-model").fill("audit-local-model")
             page.locator("#provider-form button").first.click()
+            expect(page.locator("#provider-status")).to_contain_text("approved")
+            assert cfg["chat_provider"] == "ollama"
+            page.locator("#local-chat-model").fill("phi4-mini")
+            page.locator("#provider-form button").first.click()
             expect(page.locator("#provider-status")).to_contain_text("openai_local")
             assert cfg["chat_provider"] == "openai_local"
             page.locator("#local-chat-url").fill("https://remote.invalid")
