@@ -3,7 +3,7 @@ import datetime as dt
 import json
 import urllib.request
 from pathlib import Path
-from . import config, net, recovery, telemetry
+from . import config, net, recovery, telemetry, secure
 
 
 def active_now(cfg, hour=None):
@@ -64,9 +64,10 @@ def unload_ollama_models(cfg):
 
 def enforce_ssd_hygiene(cfg):
     removed=recovery.prune_backups(max(1,min(100,int(cfg.get("pc_health_max_backups",10)))))
-    log=config.APP_DIR/"actions.log"
+    log=secure.AUDIT_PATH
     rotated=False
-    if log.is_file() and not log.is_symlink() and log.stat().st_size > max(1,int(cfg.get("pc_health_max_audit_mb",10)))*1024**2:
-        log.replace(log.with_name("actions.log.1"))
-        rotated=True
+    with secure._lock:
+        if log.is_file() and not log.is_symlink() and log.stat().st_size > max(1,int(cfg.get("pc_health_max_audit_mb",10)))*1024**2:
+            log.replace(log.with_name("actions.log.1"))
+            rotated=True
     return {"backups_removed":removed,"audit_rotated":rotated}

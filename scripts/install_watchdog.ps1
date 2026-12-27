@@ -2,13 +2,13 @@ param([switch]$Uninstall,[string]$MorningWakeTime)
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $python = Join-Path $root ".venv\Scripts\pythonw.exe"
-if (-not (Test-Path $python)) { $python = (Get-Command pythonw.exe -ErrorAction Stop).Source }
 if ($Uninstall) {
     foreach ($name in @("JarvisWatchdog","JarvisMorningWake")) {
         if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { Unregister-ScheduledTask -TaskName $name -Confirm:$false }
     }
     return
 }
+if (-not (Test-Path $python)) { $python = (Get-Command pythonw.exe -ErrorAction Stop).Source }
 $action = New-ScheduledTaskAction -Execute $python -Argument "-m jarvis watchdog --no-voice" -WorkingDirectory $root
 $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskName "JarvisWatchdog" -Action $action -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME) -Settings $settings -User $env:USERNAME -RunLevel Limited -Force

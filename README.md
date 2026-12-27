@@ -119,10 +119,7 @@ Try these in the HUD or terminal:
 | Fact-checking | Say “Tuki, fact-check that.” If an enabled search needs to go online, approve the displayed query and inspect the source links. |
 | File search | `/files budget` finds matching filenames in your configured search folders (Documents, Desktop, and Downloads by default). |
 
-Existing installs can use Setup to download approved models. On a low-memory host use the Phi-4 Mini profile; do not pre-load the larger model unless the hardware budget permits. If that model
-is missing, Jarvis temporarily uses the original main model until you install it and
-restart. Both model choices are configurable with `everyday_model` and `model` in
-`config.json`.
+Existing installs can use Setup to download approved models. On a low-memory host use the Phi-4 Mini profile; do not pre-load the larger model unless the hardware budget permits. If the model is missing or does not fit, Jarvis uses another approved installed model that fits; if none fits, it refuses inference and reports why. See [Architecture policy](docs/ArchitecturePolicy.md).
 
 ## Modes and themes
 

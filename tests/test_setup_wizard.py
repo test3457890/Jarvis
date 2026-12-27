@@ -21,7 +21,8 @@ def test_existing_config_is_marked_complete_and_new_install_is_not(isolated_app)
     config.CONFIG_PATH.write_text(json.dumps({"honorific": "Brett", "model": "custom:1b"}))
     loaded = config.load()
     assert loaded["setup_complete"] is True
-    assert loaded["honorific"] == "Brett" and loaded["model"] == "custom:1b"
+    assert loaded["honorific"] == "Brett" and loaded["model"] == "granite3.3:8b"
+    assert loaded["blocked_previous_model_assignments"]["model"] == "custom:1b"
 
 
 def test_unreadable_config_is_kept_not_overwritten(isolated_app):

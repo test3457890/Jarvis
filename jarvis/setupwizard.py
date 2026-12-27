@@ -269,7 +269,7 @@ def start(cfg, choices, *, pull=None, fetch_whisper=None):
         steps = []
         for item in details["items"]:
             old = previous.get((item["kind"], item["name"]), {})
-            done = item["installed"] or old.get("status") == "done"
+            done = item["installed"] or (item["kind"] == "whisper" and old.get("status") == "done")
             steps.append({"kind": item["kind"], "name": item["name"], "bytes": item["bytes"],
                           "status": "done" if done else "pending", "completed": old.get("completed", 0),
                           "error": ""})
@@ -332,7 +332,7 @@ def _pull_ollama(cfg, name, progress):
     payload = json.dumps({"model": name, "stream": True}).encode()
     request = urllib.request.Request(cfg["ollama_url"].rstrip("/") + "/api/pull", data=payload,
                                      headers={"Content-Type": "application/json"})
-    with net.urlopen(request, cfg, timeout=3600, purpose="ollama") as response:
+    with net.urlopen(request, cfg, timeout=3600, purpose="ollama", allow_redirects=False, bypass_proxy=True) as response:
         for raw in response:
             chunk = json.loads(raw or b"{}")
             if chunk.get("error"):
@@ -341,6 +341,7 @@ def _pull_ollama(cfg, name, progress):
                 progress(chunk["completed"], chunk.get("total"))
             if chunk.get("status") == "success":
                 return
+    raise RuntimeError("Ollama pull ended before reporting success.")
 
 
 def _fetch_whisper(name):

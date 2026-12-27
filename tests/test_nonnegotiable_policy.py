@@ -165,3 +165,55 @@ def test_brain_denies_unapproved_before_network(isolated_app,monkeypatch):
     brain=Brain(cfg,mem)
     cfg["us_models_only"]=False
     with pytest.raises(OllamaError):brain._post("/api/chat",{"model":"qwen3:8b"})
+
+
+def test_scrooge_paper_lab(isolated_app):
+    cfg,mem,_,_=isolated_app
+    cfg["domain_permissions"]={"finance":True}
+    pid=scrooge.create_portfolio(mem,cfg,"paper",1000)["id"]
+    scrooge.add_trade_journal(mem,cfg,pid,"token=abc","risk note","outcome")
+    assert "abc" not in str(scrooge.list_trade_journal(mem,cfg,pid))
+    scrooge.upsert_watchlist(mem,cfg,"TEST",10,15)
+    assert scrooge.list_watchlist(mem,cfg)[0]["symbol"]=="TEST"
+    scrooge.remove_watchlist(mem,cfg,"TEST")
+    assert not scrooge.list_watchlist(mem,cfg)
+    assert scrooge.calculate_position_size(1000,1,10,8)["quantity"]==5
+    csv="date,close\n"+"\n".join(f"2026-12-{i:02d},{10+i}" for i in range(1,28))
+    result=scrooge.backtest_sma_csv(mem,cfg,csv,short=2,long=4)
+    assert result["simulated"] and result["final_equity"]>10000
+    with pytest.raises(ValueError):scrooge.record_ledger_entry(mem,cfg,"income",float("nan"))
+    with pytest.raises(PermissionError):scrooge.add_trade_journal(mem,cfg,pid,"connect bank")
+
+
+def test_health_unload_and_maintenance(isolated_app,monkeypatch):
+    import io
+    from jarvis import net
+    cfg,mem,_,root=isolated_app
+    requests=[]
+    def fake(req,cfg,**kw):
+        requests.append((req.full_url,req.data,kw))
+        return io.BytesIO(b'{"models":[{"name":"phi4-mini:latest"}]}' if req.full_url.endswith("/api/ps") else b'{}')
+    monkeypatch.setattr(net,"urlopen",fake)
+    assert pc_health.unload_ollama_models(cfg)["unloaded"]==["phi4-mini:latest"]
+    assert json.loads(requests[1][1])["keep_alive"]==0 and not requests[1][2]["allow_redirects"]
+    with pytest.raises(ValueError):
+        pc_health.unload_ollama_models({**cfg,"ollama_url":"http://example.invalid:11434"})
+    assert len(requests)==2
+    for i in range(3):recovery.backup(mem)
+    cfg["pc_health_max_backups"]=1
+    cfg["pc_health_max_audit_mb"]=1
+    (root/"actions.log").write_text("x"*(1024*1024+1))
+    result=pc_health.enforce_ssd_hygiene(cfg)
+    assert len(result["backups_removed"])==2 and result["audit_rotated"]
+    assert (root/"actions.log.1").is_file()
+
+
+def test_watchdog_active_hours_and_kill(isolated_app,tmp_path):
+    cfg,_,_,_=isolated_app
+    cfg.update(pc_health_respect_active_hours=True,pc_health_active_hours=[22,6],arbiter_data_dir=str(tmp_path))
+    assert pc_health.active_now(cfg,23) and pc_health.active_now(cfg,3)
+    assert not pc_health.active_now(cfg,12)
+    flag=tmp_path/"KILL"
+    flag.write_text("owner stop")
+    assert watchdog.arbiter_stopped(cfg)
+    assert flag.read_text()=="owner stop"
