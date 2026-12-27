@@ -68,13 +68,13 @@ def audit_posture(cfg: dict, *, include_nomad: bool = False) -> dict:
     })
 
     # 5. Cloud silent fallback protection
-    cloud_on = bool(cfg.get("allow_cloud_provider"))
+    cloud_on = False  # Policy blocks remote inference independently of legacy config flags.
     checks.append({
         "id": "cloud_privacy",
         "label": "Local-first AI privacy",
         "status": "pass",
         "detail": (
-            "Cloud providers disabled; all inference stays local."
+            "Cloud inference blocked by mandatory US open-weight policy."
             if not cloud_on
             else "Optional cloud provider enabled with mandatory per-request approval; zero silent fallback."
         ),

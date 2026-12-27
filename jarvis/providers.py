@@ -60,123 +60,43 @@ PRICING_USD_PER_1M: dict[str, tuple[float, float]] = {
     "openai/gpt-4o-mini": (0.15, 0.60),
 }
 
-# Local open-weight model catalog across Alibaba Qwen, NVIDIA Nemotron, and OpenAI gpt-oss.
-# Footprints are Q4_K_M / standard Ollama planning estimates; actual sizes depend on tag/quant.
-MODEL_CATALOG: dict[str, dict] = {
-    "qwen3:4b": {
-        "family": "qwen",
-        "origin": "Alibaba Qwen",
-        "roles": ("everyday", "tools"),
-        "disk_gb": 2.6,
-        "min_vram_gb": 3.5,
-        "min_ram_gb": 8.0,
-        "tier": "fast",
-    },
-    "qwen3:8b": {
-        "family": "qwen",
-        "origin": "Alibaba Qwen",
-        "roles": ("everyday", "reasoning", "tools"),
-        "disk_gb": 5.2,
-        "min_vram_gb": 6.5,
-        "min_ram_gb": 16.0,
-        "tier": "smart",
-    },
-    "qwen3:14b": {
-        "family": "qwen",
-        "origin": "Alibaba Qwen",
-        "roles": ("reasoning", "tools"),
-        "disk_gb": 9.3,
-        "min_vram_gb": 12.0,
-        "min_ram_gb": 24.0,
-        "tier": "smart",
-    },
-    "qwen2.5-coder:7b": {
-        "family": "qwen",
-        "origin": "Alibaba Qwen",
-        "roles": ("coding",),
-        "disk_gb": 4.7,
-        "min_vram_gb": 6.0,
-        "min_ram_gb": 16.0,
-        "tier": "smart",
-    },
-    "qwen2.5-coder:14b": {
-        "family": "qwen",
-        "origin": "Alibaba Qwen",
-        "roles": ("coding",),
-        "disk_gb": 9.0,
-        "min_vram_gb": 12.0,
-        "min_ram_gb": 24.0,
-        "tier": "smart",
-    },
-    "nemotron-mini:4b": {
-        "family": "nemotron",
-        "origin": "NVIDIA Nemotron",
-        "roles": ("everyday", "tools"),
-        "disk_gb": 2.7,
-        "min_vram_gb": 3.6,
-        "min_ram_gb": 8.0,
-        "tier": "fast",
-    },
-    "nemotron-3-nano": {
-        "family": "nemotron",
-        "origin": "NVIDIA Nemotron",
-        "roles": ("reasoning", "coding", "tools"),
-        "disk_gb": 4.5,
-        "min_vram_gb": 6.0,
-        "min_ram_gb": 16.0,
-        "tier": "smart",
-    },
-    "gpt-oss:20b": {
-        "family": "gpt-oss",
-        "origin": "OpenAI gpt-oss",
-        "license": "Apache-2.0",
-        "roles": ("reasoning", "coding", "tools"),
-        "disk_gb": 13.8,
-        "min_vram_gb": 15.0,
-        "min_ram_gb": 32.0,
-        "tier": "smart",
-    },
-    "granite3.3:8b": {
-        "family": "granite",
-        "origin": "IBM Granite",
-        "license": "Apache-2.0",
-        "roles": ("everyday", "reasoning", "coding", "tools"),
-        "disk_gb": 4.9,
-        "min_vram_gb": 6.2,
-        "min_ram_gb": 16.0,
-        "tier": "smart",
-    },
-    "granite-code:8b": {
-        "family": "granite-code",
-        "origin": "IBM Granite Code",
-        "license": "Apache-2.0",
-        "roles": ("coding",),
-        "disk_gb": 4.6,
-        "min_vram_gb": 6.0,
-        "min_ram_gb": 16.0,
-        "tier": "smart",
-    },
-    "phi4-mini": {
-        "family": "phi",
-        "origin": "Microsoft Phi",
-        "license": "MIT",
-        "roles": ("everyday", "reasoning", "tools"),
-        "disk_gb": 2.5,
-        "min_vram_gb": 3.5,
-        "min_ram_gb": 8.0,
-        "tier": "fast",
-    },
-    "olmo2:7b": {
-        "family": "olmo2",
-        "origin": "AllenAI OLMo 2",
-        "license": "Apache-2.0",
-        "roles": ("everyday", "reasoning"),
-        "disk_gb": 4.5,
-        "min_vram_gb": 6.0,
-        "min_ram_gb": 16.0,
-        "tier": "smart",
-    },
+# Conservative planning estimates in GiB, including runtime/context overhead.
+# Bolt E4B's published artifacts are 7.2-7.9 GB, not a typical 4B model.
+# https://ollama.com/library/nemotron-3.5-bolt:e4b
+MODEL_CATALOG = {
+    "nemotron-3.5-bolt:e4b": dict(origin="NVIDIA", roles=("everyday", "tools"), disk_gb=7.9, min_vram_gb=10, min_ram_gb=16, tier="fast"),
+    "phi4-mini": dict(origin="Microsoft", roles=("everyday", "reasoning", "tools"), disk_gb=2.5, min_vram_gb=3.5, min_ram_gb=8, tier="fast"),
+    "granite3.3:8b": dict(origin="IBM", roles=("reasoning", "tools"), disk_gb=4.9, min_vram_gb=6.5, min_ram_gb=16, tier="smart"),
+    "granite-code:8b": dict(origin="IBM", roles=("coding",), disk_gb=4.6, min_vram_gb=6.5, min_ram_gb=16, tier="smart"),
+    "granite-code:3b": dict(origin="IBM", roles=("coding",), disk_gb=2.0, min_vram_gb=3.5, min_ram_gb=8, tier="fast"),
+    "nemotron-3.5-lightning": dict(origin="NVIDIA", roles=("reasoning", "tools"), disk_gb=20, min_vram_gb=22, min_ram_gb=32, tier="large"),
+    "gpt-oss:20b": dict(origin="OpenAI", roles=("reasoning", "tools"), disk_gb=13.8, min_vram_gb=18, min_ram_gb=32, tier="large"),
+    "gemma3:4b": dict(origin="Google", roles=("vision",), disk_gb=3.3, min_vram_gb=5, min_ram_gb=8, tier="fast"),
+    "nomic-embed-text": dict(origin="Nomic", roles=("embedding",), disk_gb=0.27, min_vram_gb=0.8, min_ram_gb=4, tier="fast"),
 }
+US_OPEN_MODELS = frozenset(MODEL_CATALOG)
+
+
+def canonical_model(model_id):
+    if not isinstance(model_id, str):
+        return None
+    if model_id in US_OPEN_MODELS:
+        return model_id
+    if model_id in ("phi4-mini:latest", "nemotron-3.5-lightning:latest", "nomic-embed-text:latest"):
+        return model_id.removesuffix(":latest")
+    return None
+
+
+def is_us_model(model_id):
+    """Exact approved names only; no arbitrary prefix, namespace, or cloud alias."""
+    return canonical_model(model_id) is not None
+
+
+def require_us_model(model_id, role=None):
+    canonical = canonical_model(model_id)
+    if canonical is None or (role and role not in MODEL_CATALOG[canonical]["roles"]):
+        raise PermissionError("Model is not approved for this role under the mandatory US-only policy.")
+    return canonical
 
 
 def estimate_model_storage(model_ids: list[str]) -> dict:
@@ -201,54 +121,70 @@ def estimate_model_storage(model_ids: list[str]) -> dict:
     }
 
 
-def select_model_for_hardware(
-    cfg: dict,
-    hw_summary: dict,
-    installed_models: list[str],
-    text: str,
-    assistant: str = "jarvis",
-) -> dict:
-    """Dynamically choose the best installed Qwen/Nemotron/gpt-oss model for host RAM/VRAM and task."""
+def select_model_for_hardware(cfg, hw_summary, installed_models, text, assistant="jarvis"):
+    """Select an installed, role-compatible model within conservative host budgets."""
     complexity = classify_complexity(text)
     mode = cfg.get("mode", "everyday")
+    role = "coding" if mode == "coding" else "reasoning" if (assistant == "tuki" or mode in ("research", "cybersecurity") or complexity["tier"] == "smart") else "everyday"
     mem = hw_summary.get("memory") or {}
-    ram_gb = float(mem.get("total_gb") or 16.0)
+    ram = mem.get("total_gb")
+    free = mem.get("available_gb")
     gpus = hw_summary.get("gpus") or []
-    vram_gb = max((float(g.get("vram_total_gb") or 0.0) for g in gpus), default=0.0)
-    installed = set(installed_models or [])
-
-    if mode == "coding":
-        preferred = [cfg.get("coder_model") or "", "qwen2.5-coder:14b", "qwen2.5-coder:7b", "nemotron-3-nano", "gpt-oss:20b"]
-    elif assistant == "tuki" or mode in ("research", "cybersecurity") or complexity["tier"] == "smart":
-        preferred = [cfg.get("model") or "", "gpt-oss:20b", "qwen3:14b", "qwen3:8b", "nemotron-3-nano", "nemotron-mini:4b", "qwen3:4b"]
+    backend = (hw_summary.get("inference_backend") or {}).get("backend", "nvidia_cuda" if gpus else "cpu_only")
+    vram = max((g.get("vram_total_gb") or 0 for g in gpus), default=0)
+    free_vram = max((min(g.get("vram_total_gb") or 0, g.get("vram_free_gb") or 0) for g in gpus), default=0)
+    health = hw_summary.get("pc_health") or {}
+    eco = health.get("state") in ("eco", "thermal_throttle", "thermal_pause", "resting")
+    paused = health.get("state") in ("thermal_pause", "resting")
+    large = (backend == "apple_metal" and (ram or 0) >= 32) or vram >= 20
+    if role == "coding":
+        order = ["granite-code:8b", "granite-code:3b"]; key = "coder_model"
+    elif role == "reasoning":
+        order = (["nemotron-3.5-lightning", "gpt-oss:20b"] if large else []) + ["granite3.3:8b", "phi4-mini"]; key = "model"
     else:
-        preferred = [cfg.get("everyday_model") or "", "qwen3:4b", "nemotron-mini:4b", cfg.get("model") or "", "qwen3:8b"]
-
-    for candidate in preferred:
-        if not candidate or (installed and candidate not in installed):
+        order = ["nemotron-3.5-bolt:e4b", "phi4-mini"]; key = "everyday_model"
+    if cfg.get("performance_profile") == "low-memory" or eco:
+        order = [m for m in order if MODEL_CATALOG[m]["min_ram_gb"] <= 8]
+    if not cfg.get("dynamic_model_selection", True):
+        order = [canonical_model(cfg.get(key))]
+    installed = {canonical_model(m):m for m in (installed_models or []) if is_us_model(m)}
+    excluded = {}
+    for m in installed_models or []:
+        if not is_us_model(m):
+            excluded[m] = "not approved"
+    selected = None
+    for m in order:
+        if m is None or m not in MODEL_CATALOG or role not in MODEL_CATALOG[m]["roles"]:
             continue
-        spec = MODEL_CATALOG.get(candidate)
-        if spec:
-            if vram_gb > 0 and spec["min_vram_gb"] > vram_gb:
-                continue
-            if spec["min_ram_gb"] > ram_gb:
-                continue
-        return {
-            "model": candidate,
-            "complexity": complexity,
-            "vram_gb": vram_gb,
-            "ram_gb": ram_gb,
-            "backend": "nvidia_cuda" if vram_gb >= 4.0 else "cpu_only",
-        }
+        spec = MODEL_CATALOG[m]
+        minimum = spec["min_vram_gb"]
+        # CPU path must have RAM for model and remaining OS working set.
+        if paused:
+            why = "PC health pause/rest window"
+        elif m not in installed:
+            why = "not installed"
+        elif ram is None or free is None:
+            why = "RAM measurement unavailable"
+        elif ram < spec["min_ram_gb"] and not (vram >= 20 and ram >= 16 and spec["tier"] == "large"):
+            why = "total RAM below planning minimum"
+        elif backend == "apple_metal" and min(ram * 0.70, max(0, free - 1)) < minimum:
+            why = "insufficient available unified memory"
+        elif backend != "apple_metal" and gpus and (free_vram < minimum or free < 2):
+            why = "insufficient free dedicated VRAM or RAM"
+        elif backend != "apple_metal" and not gpus and free < minimum + 1:
+            why = "insufficient available system RAM"
+        else:
+            if selected is None:
+                selected = installed[m]
+            continue
+        excluded[m] = why
+    for m in installed:
+        if m not in order and m is not None:
+            excluded[m] = "not eligible for this role, profile or health state"
+    return {"model":selected, "complexity":complexity, "vram_gb":vram, "ram_gb":ram,
+            "backend":backend, "excluded_models":excluded,
+            "reason":f"Installed approved {role} model fits measured host budgets ({backend})" if selected else "No installed approved model fits the role and measured host budgets"}
 
-    fallback = next((m for m in installed if model_capabilities(m)["chat_capable"]), cfg.get("model", "qwen3:8b"))
-    return {
-        "model": fallback,
-        "complexity": complexity,
-        "vram_gb": vram_gb,
-        "ram_gb": ram_gb,
-        "backend": "nvidia_cuda" if vram_gb >= 4.0 else "cpu_only",
-    }
 
 _COMPLEX_RE = re.compile(
     r"\b(architect|architecture|debug|refactor|implement|compare|analyze|analyse|"
@@ -305,20 +241,11 @@ def classify_complexity(text: str) -> dict:
     return {"tier": tier, "score": score, "reasons": reasons}
 
 
-def select_local_model(cfg: dict, text: str, assistant: str = "jarvis", installed: set | list | None = None) -> tuple[str, dict]:
-    """Select an appropriate local model based on assistant role, mode, and prompt complexity."""
-    complexity = classify_complexity(text)
-    mode = cfg.get("mode", "everyday")
-    primary = cfg.get("model", "qwen3:8b")
-    if mode == "coding":
-        chosen = cfg.get("coder_model") or primary
-    elif assistant == "tuki" or mode in ("research", "cybersecurity") or complexity["tier"] == "smart":
-        chosen = primary
-    else:
-        chosen = cfg.get("everyday_model") or primary
-    if installed is not None and chosen != primary and chosen not in installed:
-        chosen = primary
-    return chosen, complexity
+def select_local_model(cfg, text, assistant="jarvis", installed=None):
+    """Select only from installed approved models using live host measurements."""
+    from . import hardware
+    picked = select_model_for_hardware(cfg, hardware.summary(), installed or [], text, assistant)
+    return picked["model"], picked["complexity"]
 
 
 def estimate_cost(provider: str, model: str, input_tokens: int | None, output_tokens: int | None) -> float | None:
@@ -454,7 +381,7 @@ def health_summary(cfg: dict, *, probe_local: bool = False) -> dict:
                 else ("Active local provider" if active_local == pid else "Available (local)")
             ),
             "reachable": probe["reachable"] if probe is not None else None,
-            "models": probe["models"] if probe is not None else [],
+            "models": [m for m in probe["models"] if is_us_model(m)] if probe is not None else [],
         })
 
     for row in cloudprovider.status(cfg):
@@ -519,9 +446,9 @@ def select_healthy_local_provider(cfg: dict) -> dict:
         if pid not in LOCAL_PROVIDERS:
             continue
         probe = _probe_loopback(urls[pid], LOCAL_PROVIDERS[pid]["models_path"], cfg)
-        chat_models = [m for m in probe["models"] if model_capabilities(m)["chat_capable"]]
+        chat_models = [m for m in probe["models"] if is_us_model(m) and model_capabilities(m)["chat_capable"]]
         checked.append({"id": pid, "reachable": probe["reachable"], "chat_models": chat_models})
-        if probe["reachable"]:
+        if probe["reachable"] and chat_models:
             return {
                 "ok": True,
                 "selected": pid,

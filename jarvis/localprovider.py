@@ -183,6 +183,8 @@ def chat(cfg, payload, cancelled, metrics, timeout, on_stream=None):
     if cancelled.is_set():
         raise ValueError("Stopped by the user.")
     model = model_name(cfg.get("local_chat_model"))
+    from . import providers
+    providers.require_us_model(model)
     use_stream = bool(cfg.get("local_chat_stream", False) and not payload.get("tools") and on_stream)
     body = {
         "model": model,

@@ -89,15 +89,8 @@ def configured_provider(cfg: dict) -> tuple[str, dict] | None:
 
 
 def ready(cfg: dict) -> bool:
-    privacy = str(cfg.get("privacy_mode") or "hybrid").strip().lower()
-    if privacy == "local" and "privacy_mode" in cfg:
-        return False
-    return bool(
-        cfg.get("allow_internet_tools")
-        and cfg.get("allow_cloud_provider")
-        and not cfg.get("lockdown")
-        and configured_provider(cfg) is not None
-    )
+    """US open-weight policy does not authorize remote inference."""
+    return False
 
 
 def status(cfg: dict) -> list:
@@ -106,20 +99,22 @@ def status(cfg: dict) -> list:
     rows = []
     for key, spec in PROVIDERS.items():
         has_key = secure.has_secret(spec["secret_key"])
-        state = ("Ready (per-request approval)" if internet and enabled else "Paused") if has_key else "Needs API key"
+        state = "Blocked by mandatory US open-weight policy"
         rows.append({
             "id": key,
             "name": spec["label"],
             "host": spec["host"],
             "state": state,
             "configured": has_key,
-            "active": cfg.get("cloud_provider") == key,
+            "active": False,
             "default_model": spec["default_model"],
         })
     return rows
 
 
 def preview_request(cfg: dict, prompt: str) -> str:
+    if not ready(cfg):
+        raise ValueError("Cloud model inference is blocked by mandatory US open-weight policy.")
     found = configured_provider(cfg)
     if not found:
         raise ValueError("Configure a cloud provider and API key in Setup first.")
@@ -137,88 +132,8 @@ def preview_request(cfg: dict, prompt: str) -> str:
 
 
 def ask(cfg: dict, prompt: str, timeout: int = 60) -> dict:
-    """Execute one explicitly approved cloud chat completion. Never called without confirmation."""
-    if not cfg.get("allow_internet_tools") or not cfg.get("allow_cloud_provider") or cfg.get("lockdown"):
-        raise ValueError("Cloud provider requires Internet on, cloud opt-in enabled, and Lockdown off.")
-    if str(cfg.get("privacy_mode") or "hybrid").strip().lower() == "local" and "privacy_mode" in cfg:
-        raise ValueError("Cloud provider is blocked while privacy_mode is set to 'local'.")
-    found = configured_provider(cfg)
-    if not found:
-        raise ValueError("Cloud provider is not configured.")
-    name, spec = found
-    model = str(cfg.get("cloud_model") or spec["default_model"]).strip()[:120]
-    api_key = secure.get_secret(spec["secret_key"])
-    clean = str(prompt or "").strip()
-    if not clean or len(clean) > MAX_PROMPT_CHARS:
-        raise ValueError(f"Cloud prompt must be 1 to {MAX_PROMPT_CHARS} characters.")
-
-    started = time.perf_counter()
-    if name == "anthropic":
-        body = {
-            "model": model,
-            "max_tokens": 1024,
-            "messages": [{"role": "user", "content": clean}],
-        }
-        headers = {
-            "Content-Type": "application/json",
-            "x-api-key": api_key,
-            "anthropic-version": "2023-06-01",
-        }
-    else:
-        body = {
-            "model": model,
-            "messages": [{"role": "user", "content": clean}],
-            "temperature": 0.3,
-        }
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        }
-
-    req = Request(spec["endpoint"], data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
-    try:
-        with net.urlopen(req, cfg, timeout=timeout, purpose=f"cloud_{name}", allow_redirects=False) as resp:
-            raw = resp.read(MAX_BYTES + 1)
-    except HTTPError as error:
-        raise ValueError(f"{spec['label']} returned HTTP {error.code}. Check your API key and model name.") from None
-    except URLError:
-        raise ValueError(f"Could not reach {spec['host']}.") from None
-
-    if len(raw) > MAX_BYTES:
-        raise ValueError("Cloud response exceeded the 1 MB safety limit.")
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        raise ValueError("Cloud provider returned invalid JSON.") from None
-
-    if name == "anthropic":
-        blocks = data.get("content") or []
-        text = "".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text").strip()
-        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-        in_tok = usage.get("input_tokens")
-        out_tok = usage.get("output_tokens")
-    else:
-        choices = data.get("choices") or []
-        text = (choices[0].get("message", {}).get("content", "") if choices and isinstance(choices[0], dict) else "").strip()
-        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-        in_tok = usage.get("prompt_tokens")
-        out_tok = usage.get("completion_tokens")
-
-    if not text:
-        raise ValueError("Cloud provider returned an empty response.")
-    elapsed = round(time.perf_counter() - started, 3)
-    from . import providers
-    entry = providers.USAGE.record(name, model, input_tokens=in_tok, output_tokens=out_tok, latency_s=elapsed, tier="cloud")
-    secure.audit("cloud_chat", {"provider": name, "model": model, "chars_sent": len(clean), "seconds": elapsed, "cost_usd": entry["cost_usd"]})
-    return {
-        "provider": spec["label"],
-        "model": model,
-        "text": text[:100_000],
-        "seconds": elapsed,
-        "input_tokens": in_tok,
-        "output_tokens": out_tok,
-        "cost_usd": entry["cost_usd"],
-    }
+    """External model requests are prohibited by the mandatory US-only policy."""
+    raise PermissionError("Cloud model inference is blocked by mandatory US open-weight policy.")
 
 
 @skill(

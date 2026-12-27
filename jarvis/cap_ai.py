@@ -14,18 +14,9 @@ import re
 from pathlib import Path
 from typing import Any
 
-from . import secure
+from . import secure, providers
 
-US_OPEN_MODELS = frozenset({
-    "phi4-mini",
-    "phi4",
-    "granite3.3:8b",
-    "granite-code:8b",
-    "nemotron-mini:4b",
-    "nemotron-3-nano",
-    "gpt-oss:20b",
-    "olmo2:7b",
-})
+US_OPEN_MODELS = providers.US_OPEN_MODELS
 
 _CAP_PII_RE = (
     (re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), "[SSN-REDACTED]"),
@@ -36,7 +27,7 @@ _CAP_PII_RE = (
 def verify_us_model(model_id: str) -> str:
     """Fail closed if a non-US or unapproved model is requested for CAP AI."""
     clean = str(model_id or "").strip()
-    if clean not in US_OPEN_MODELS:
+    if not providers.is_us_model(clean):
         secure.audit("cap_ai_model_blocked", {"model": clean})
         raise PermissionError(f"CAP AI only permits approved US models; '{clean}' is blocked.")
     return clean

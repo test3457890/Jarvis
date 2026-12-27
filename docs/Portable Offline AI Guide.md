@@ -1,10 +1,10 @@
 # Jarvis Portable Offline AI Guide
 
-## 1. Host Requirements (Windows 10 / 11)
+## 1. Host Requirements (Windows, macOS, Linux)
 
-- **Operating System:** Windows 10 (19045+) or Windows 11 x64.
+- **Operating System:** Windows 10/11, macOS Intel or Apple Silicon, Linux X11/Wayland or headless. Live platform validation is still required.
 - **Python Runtime:** Python 3.12+ (stored in `.venv` on the external SSD or host).
-- **GPU Acceleration (Optional):** NVIDIA GPU with Driver 535+ / CUDA 12+ for GPU offload (`nvidia_cuda`). Systems without an NVIDIA GPU automatically fall back to `cpu_only`.
+- **GPU Acceleration (Optional):** NVIDIA GPU with Driver 535+ / CUDA 12+ for GPU offload (`nvidia_cuda`). Apple Silicon uses a conservative unified memory budget, Linux AMD uses detected ROCm VRAM, and CPU-only hosts use available RAM.
 - **Administrator Privileges:** Only required if you choose to install permanent Windows Firewall outbound-block rules (`Jarvis-Isolate-*`). Normal portable execution runs as a standard user.
 
 ## 2. Portable 1 TB / 2 TB External SSD Layout
@@ -15,6 +15,7 @@ Bootstrap an external SSD root (e.g. `E:\Jarvis`) using `jarvis.portable.bootstr
 |---|---|
 | `jarvis.portable` | Portable mode marker (auto-detected without hardcoded drive letters). |
 | `Jarvis-Portable.bat` | Drive-letter-independent launcher (`%~dp0`, sets `OLLAMA_MODELS`, `OLLAMA_HOST=127.0.0.1:11434`, `OLLAMA_NO_CLOUD=1`, `HF_HUB_OFFLINE=1`, `DO_NOT_TRACK=1`). |
+| `Jarvis-Portable.command`, `Jarvis-Portable.sh` | Mount-independent macOS and Linux launchers. Install dependencies on each host. |
 | `portable_data/` | `config.json`, `memory.db`, `actions.log`, `notes/`, `sha256_manifest.json`, `portable_vault.enc.json`. |
 | `models/` | Local GGUF/Ollama weights (`OLLAMA_MODELS`) and neural voice packs. |
 | `knowledge/` | Offline collections (`wikipedia/`, `technical_docs/`, `cybersecurity/`, `reference_manuals/`, `user_documents/`). |
@@ -25,14 +26,19 @@ Bootstrap an external SSD root (e.g. `E:\Jarvis`) using `jarvis.portable.bootstr
 
 | Model | Family | Approx. Disk | Min VRAM (GPU) | Min RAM |
 |---|---|---:|---:|---:|
-| `qwen3:4b` | Alibaba Qwen | 2.6 GB | 3.5 GB | 8 GB |
-| `qwen3:8b` | Alibaba Qwen | 5.2 GB | 6.5 GB | 16 GB |
-| `qwen3:14b` | Alibaba Qwen | 9.3 GB | 12.0 GB | 24 GB |
-| `qwen2.5-coder:7b` | Alibaba Qwen | 4.7 GB | 6.0 GB | 16 GB |
-| `qwen2.5-coder:14b` | Alibaba Qwen | 9.0 GB | 12.0 GB | 24 GB |
-| `nemotron-mini:4b` | NVIDIA Nemotron | 2.7 GB | 3.6 GB | 8 GB |
-| `nemotron-3-nano` | NVIDIA Nemotron | 4.5 GB | 6.0 GB | 16 GB |
-| `gpt-oss:20b` | OpenAI `gpt-oss` | 13.8 GB | 15.0 GB | 32 GB |
+| `nemotron-3.5-bolt:e4b` | NVIDIA | 7.9 GB | 10 GiB | 16 GiB |
+| `phi4-mini` | Microsoft | 2.5 GB | 3.5 GiB | 8 GiB |
+| `granite3.3:8b` | IBM | 4.9 GB | 6.5 GiB | 16 GiB |
+| `granite-code:8b` | IBM | 4.6 GB | 6.5 GiB | 16 GiB |
+| `granite-code:3b` | IBM | 2.0 GB | 3.5 GiB | 8 GiB |
+| `nemotron-3.5-lightning` | NVIDIA | 20 GB | 22 GiB | 32 GiB |
+| `gpt-oss:20b` | OpenAI | 13.8 GB | 18 GiB | 32 GiB |
+| `gemma3:4b` | Google | 3.3 GB | 5 GiB | 8 GiB |
+| `nomic-embed-text` | Nomic | 0.27 GB | 0.8 GiB | 4 GiB |
+
+These are planning estimates, not measured allocations. Setup's portable-2tb profile
+plans all approved tiers; downloads require explicit approval. The runtime must use
+installed approved models that fit observed host budgets, not blindly load all tiers.
 
 ## 4. Network Isolation & Security Controls
 
@@ -44,4 +50,4 @@ Bootstrap an external SSD root (e.g. `E:\Jarvis`) using `jarvis.portable.bootstr
 ## 5. Unresolved Limitations & Hardware Verification Gates
 
 - Multi-PC portability (including non-NVIDIA CPU-only systems), OS firewall packet-capture verification, and Quadro RTX 5000 (16 GB VRAM) live benchmarks remain **pending hardware verification** until tested on those target machines.
-- `nemotron` and `gpt-oss` models are cataloged and routed in `jarvis/providers.py`, but live timing/accuracy benchmarks on this host currently cover only the locally installed Qwen models (`qwen3:8b`, `qwen2.5-coder:7b`).
+- Historical benchmarks predate the US-only model policy and are not current recommendations. Run fresh live benchmarks for the approved models on each target host.

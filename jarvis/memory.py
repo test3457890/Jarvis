@@ -49,6 +49,8 @@ class Memory:
         self.embed = embed
         self._lock = threading.Lock()
         self.db = sqlite3.connect(DB_PATH, check_same_thread=False)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript(
             """
             CREATE TABLE IF NOT EXISTS messages (

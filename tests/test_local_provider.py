@@ -16,14 +16,16 @@ def completion(content="Local answer", calls=None, reason="stop"):
 
 
 @pytest.fixture
-def local_server():
+def local_server(monkeypatch):
+    monkeypatch.setattr("jarvis.hardware.summary",lambda:{"memory":{"total_gb":16,"available_gb":12},"gpus":[]})
+    monkeypatch.setattr("jarvis.pc_health.evaluate_health",lambda cfg:{"state":"optimal"})
     fixture = SimpleNamespace(requests=[], replies=[])
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args): pass
         def do_GET(self):
             fixture.requests.append(("GET", self.path, None))
             self.send_response(200); self.end_headers()
-            self.wfile.write(b'{"data":[{"id":"test-local"}]}')
+            self.wfile.write(b'{"data":[{"id":"phi4-mini"}]}')
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             fixture.requests.append(("POST", self.path, payload))
@@ -37,7 +39,7 @@ def local_server():
 
 
 def provider_config(cfg, server):
-    cfg.update(chat_provider="openai_local", local_chat_url=server.url, local_chat_model="test-local",
+    cfg.update(chat_provider="openai_local", local_chat_url=server.url, local_chat_model="phi4-mini",
                allow_internet_tools=False)
     return cfg
 
@@ -46,13 +48,13 @@ def test_loopback_provider_works_offline_and_uses_actual_model_label(isolated_ap
     cfg, db, _, _ = isolated_app
     provider_config(cfg, local_server)
     brain = Brain(cfg, db)
-    assert brain.installed_models() == ["test-local"]
+    assert brain.installed_models() == ["phi4-mini"]
     local_server.replies.append(completion())
     assert "Local answer" in brain.ask("Hello")
-    assert brain.model_used == "test-local"
+    assert brain.model_used == "phi4-mini"
     method, path, payload = local_server.requests[-1]
     assert method == "POST" and path == "/v1/chat/completions"
-    assert payload["model"] == "test-local" and payload["stream"] is False
+    assert payload["model"] == "phi4-mini" and payload["stream"] is False
     assert "keep_alive" not in payload and "think" not in payload
     assert brain.embed("private fact") is None
 
@@ -100,7 +102,7 @@ def test_duplicate_tool_ids_and_non_object_arguments_are_refused():
 
 def test_cancelled_reply_cannot_return_any_tool_calls(isolated_app, monkeypatch):
     cfg, _, _, _ = isolated_app
-    cfg.update(chat_provider="openai_local", local_chat_model="test-local")
+    cfg.update(chat_provider="openai_local", local_chat_model="phi4-mini")
     cancelled=threading.Event()
     def reply(*args):
         cancelled.set()
@@ -116,11 +118,11 @@ def test_provider_selection_is_explicit_atomic_and_does_not_change_ollama_roles(
     app=App(cfg, use_voice=False)
     old={key:cfg[key] for key in ("model","coder_model","everyday_model")}
     try:
-        app.provider_operation({"action":"save", "provider":"openai_local", "url":"http://127.0.0.1:8081", "model":"test-local"})
-        assert app.state()["model"] == "test-local" and config.load()["chat_provider"] == "openai_local"
+        app.provider_operation({"action":"save", "provider":"openai_local", "url":"http://127.0.0.1:8081", "model":"phi4-mini"})
+        assert app.state()["model"] == "phi4-mini" and config.load()["chat_provider"] == "openai_local"
         with pytest.raises(ValueError):
             app.provider_operation({"action":"save", "provider":"openai_local", "url":"https://cloud.invalid", "model":"other"})
-        assert cfg["local_chat_model"] == "test-local"
+        assert cfg["local_chat_model"] == "phi4-mini"
         cfg["lockdown"]=True
         with pytest.raises(ValueError, match="Lockdown"):
             app.provider_operation({"action":"save", "provider":"ollama"})
@@ -148,4 +150,4 @@ def test_malformed_tool_response_does_not_queue_an_action(isolated_app, local_se
         "name":"power", "arguments":'{"action":"shutdown"'}}], reason="tool_calls"))
     answer = brain.ask("Review an action")
     assert "malformed tool arguments" in answer and brain.ctx.pending is None
-    assert len(local_server.requests) == 1
+    assert sum(r[0]=="POST" for r in local_server.requests) == 1

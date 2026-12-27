@@ -16,6 +16,7 @@ def build(output):
     paths = [ROOT / name for name in names]
     paths += sorted((ROOT / 'jarvis').glob('*.py'))
     paths += [ROOT / 'jarvis' / 'ui.html', ROOT / 'scripts' / 'benchmark.py', ROOT / 'scripts' / 'check_defender.ps1']
+    paths += [ROOT / 'scripts' / name for name in ('install_watchdog.ps1','install_watchdog_macos.sh','install_watchdog_linux.sh')]
     # Explicit allowlist: ship the audited browser bundle, not arbitrary build output.
     paths += [ROOT / 'jarvis' / 'static' / 'cc' / name for name in (
         'index.html', 'assets/cc-app.js', 'assets/cc-index.css')]
@@ -38,6 +39,9 @@ def build(output):
         for name, data in sorted(files.items()):
             entry = zipfile.ZipInfo('Jarvis/' + name, date_time=(2026,1,1,0,0,0))
             entry.compress_type = zipfile.ZIP_DEFLATED
+            if name.endswith('.sh'):
+                entry.create_system = 3
+                entry.external_attr = 0o100755 << 16
             bundle.writestr(entry, data)
     checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
     (output / 'SHA256SUMS.txt').write_text(checksum + '  ' + archive.name + '\n', encoding='utf-8')

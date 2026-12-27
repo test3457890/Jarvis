@@ -176,7 +176,7 @@ VOICE_PERFORMANCE_PROFILES = {
     "cinematic": {
         "label": "Cinematic (Expressive Neural Quality)",
         "description": "Prioritizes expressive, high-quality neural speech (Qwen3-TTS / Kokoro GPU) with fallback.",
-        "engine_order": ["qwen3_tts", "kokoro_onnx", "kokoro", "chatterbox", "piper", "windows_sapi"],
+        "engine_order": ["kokoro_onnx", "kokoro", "chatterbox", "piper", "windows_sapi"],
         "device": "gpu",
         "sample_rate": 24000,
     },
@@ -231,15 +231,6 @@ VOICE_PACKS = [
         "license": "MIT",
         "source_url": "https://huggingface.co/rhasspy/piper-voices",
         "files": ["en_GB-alan-medium.onnx", "en_GB-alan-medium.onnx.json"],
-    },
-    {
-        "id": "qwen3-tts-voice-design",
-        "engine": "qwen3_tts",
-        "label": "Qwen3-TTS 1.7B VoiceDesign (Expressive GPU Synthesis)",
-        "estimated_mb": 3400,
-        "license": "Apache-2.0",
-        "source_url": "https://github.com/QwenLM/Qwen3-TTS",
-        "files": ["model.safetensors", "config.json"],
     },
 ]
 
@@ -375,8 +366,8 @@ def engine_availability(cfg: dict | None = None) -> dict[str, dict]:
         "qwen3_tts": {
             "package_installed": qwen_pkg,
             "model_installed": qwen_model,
-            "ready": qwen_pkg and qwen_model,
-            "reason": "Ready (Qwen3-TTS VoiceDesign)" if (qwen_pkg and qwen_model) else "Optional qwen-tts + local GPU weights not installed.",
+            "ready": False,
+            "reason": "Blocked by mandatory US-only model policy.",
         },
         "chatterbox": {
             "package_installed": chatterbox_pkg,
@@ -442,6 +433,7 @@ def resolve_engine(cfg: dict, assistant: str = "jarvis") -> dict:
     avail = engine_availability(cfg)
 
     chain = [preferred] + [e for e in profile["engine_order"] if e != preferred] if preferred in ENGINES else list(profile["engine_order"])
+    chain = [e for e in chain if e != "qwen3_tts"]
     if "windows_sapi" not in chain:
         chain.append("windows_sapi")
 
@@ -511,6 +503,8 @@ def synthesize_to_wav(
         raise ValueError("Provide text to synthesize.")
     resolved = resolve_engine(cfg, who)
     eng = engine_override or resolved["selected"]
+    if eng == "qwen3_tts":
+        raise PermissionError("Qwen TTS is blocked by mandatory US-only policy.")
     if eng == "none":
         raise RuntimeError(resolved["fallback_reason"])
 

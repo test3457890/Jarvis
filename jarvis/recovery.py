@@ -17,6 +17,7 @@ def backup(memory):
     try:
         with memory._lock, closing(sqlite3.connect(temporary)) as destination:
             memory.db.backup(destination)
+            destination.execute("PRAGMA journal_mode=DELETE")
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -73,3 +74,13 @@ def restore(memory, name):
 def list_backups():
     folder = config.APP_DIR / 'backups'
     return sorted(p.name for p in folder.glob('Jarvis *.db') if p.is_file() and not p.is_symlink())
+
+def prune_backups(keep=10):
+    folder = config.APP_DIR / "backups"
+    candidates = [p for p in folder.glob("Jarvis *.db") if p.is_file() and not p.is_symlink()]
+    candidates.sort(key=lambda p:p.stat().st_mtime_ns, reverse=True)
+    removed=[]
+    for path in candidates[max(1, int(keep)):]:
+        path.unlink()
+        removed.append(path.name)
+    return removed

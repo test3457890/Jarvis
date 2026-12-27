@@ -144,7 +144,7 @@ def audit(app, cfg, code, files, url):
             page.locator("input[name=wizard-profile][value=low-memory]").check()
             page.locator("#wizard-budget").fill("1")
             page.locator("#wizard-budget").dispatch_event("change")
-            expect(page.locator("#wizard-plan")).to_contain_text("qwen2.5-coder:1.5b")
+            expect(page.locator("#wizard-plan")).to_contain_text("granite-code:3b")
             expect(page.locator("#wizard-warnings")).to_contain_text("budget")
             page.screenshot(path=OUT / "audit-wizard.png")
 
@@ -219,6 +219,10 @@ def audit(app, cfg, code, files, url):
             page.locator("#chat-provider").select_option("openai_local")
             page.locator("#local-chat-url").fill("http://127.0.0.1:8081")
             page.locator("#local-chat-model").fill("audit-local-model")
+            page.locator("#provider-form button").first.click()
+            expect(page.locator("#provider-status")).to_contain_text("approved")
+            assert cfg["chat_provider"] == "ollama"
+            page.locator("#local-chat-model").fill("phi4-mini")
             page.locator("#provider-form button").first.click()
             expect(page.locator("#provider-status")).to_contain_text("openai_local")
             assert cfg["chat_provider"] == "openai_local"

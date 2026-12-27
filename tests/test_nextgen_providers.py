@@ -26,20 +26,10 @@ def test_every_cloud_provider_adapter_wire_format_and_cost(provider_id, monkeypa
     monkeypatch.setattr(secure, "has_secret", lambda k: k == spec["secret_key"])
     monkeypatch.setattr(secure, "get_secret", lambda k, default="": "test-key" if k == spec["secret_key"] else default)
 
-    def fake_urlopen(req, cfg, **_kw):
-        net.check_url(req.full_url, cfg)
-        if provider_id == "anthropic":
-            payload = {"content": [{"type": "text", "text": "Anthropic reply"}], "usage": {"input_tokens": 100, "output_tokens": 50}}
-        else:
-            payload = {"choices": [{"message": {"content": f"{provider_id} reply"}}], "usage": {"prompt_tokens": 100, "completion_tokens": 50}}
-        return _FakeResp(json.dumps(payload).encode())
-
-    monkeypatch.setattr(net, "urlopen", fake_urlopen)
-    cfg = dict(config.DEFAULTS, allow_internet_tools=True, allow_cloud_provider=True, privacy_mode="hybrid", cloud_provider=provider_id)
-    res = cloudprovider.ask(cfg, "Explain Rust ownership briefly.")
-    assert res["text"]
-    assert res["input_tokens"] == 100
-    assert res["output_tokens"] == 50
+    monkeypatch.setattr(net,"urlopen",lambda *a,**kw:pytest.fail("Cloud call forbidden"))
+    cfg=dict(config.DEFAULTS,allow_internet_tools=True,allow_cloud_provider=True,privacy_mode="hybrid",cloud_provider=provider_id)
+    with pytest.raises(PermissionError):
+        cloudprovider.ask(cfg,"Explain Rust ownership briefly.")
 
 
 def test_runtime_local_discovery_capabilities_and_controlled_failover():
@@ -48,7 +38,7 @@ def test_runtime_local_discovery_capabilities_and_controlled_failover():
     assert providers.model_capabilities("gemma3:4b")["supports_vision"] is True
 
     # Start a real loopback LM Studio /v1/models fixture while Ollama port is unreachable
-    body = json.dumps({"data": [{"id": "nomic-embed-text"}, {"id": "qwen3-8b-instruct"}]}).encode()
+    body = json.dumps({"data": [{"id": "nomic-embed-text"}, {"id": "phi4-mini"}]}).encode()
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -76,7 +66,7 @@ def test_runtime_local_discovery_capabilities_and_controlled_failover():
         assert res["selected"] == "lmstudio"
         assert res["failover_used"] is True
         assert res["cloud_fallback"] is False
-        assert res["chat_models"] == ["qwen3-8b-instruct"]  # embedding model filtered out
+        assert res["chat_models"] == ["phi4-mini"]  # embedding model filtered out
     finally:
         srv.shutdown()
         srv.server_close()

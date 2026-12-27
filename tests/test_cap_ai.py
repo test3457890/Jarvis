@@ -45,4 +45,4 @@ def test_cap_ai_routing_and_scrooge_compliance_and_preflight(isolated_app, monke
     low_hw = {"memory": {"total_gb": 8.0, "available_gb": 4.0}, "gpus": []}
     chk = hardware.safety_preflight_model_check("gpt-oss:20b", hw_summary=low_hw)
     assert chk["safe"] is False
-    assert chk["fallback"] == "phi4-mini"
+    assert chk["fallback"] is None  # no unverified fallback

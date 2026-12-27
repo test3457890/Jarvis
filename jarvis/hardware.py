@@ -4,6 +4,8 @@ Reports actual CPU, RAM, disk and NVIDIA GPU readings where available. Model mem
 figures are planning estimates, never measured runtime claims.
 """
 import os
+import json
+from . import platform_compat
 import platform
 import shutil
 import subprocess
@@ -41,7 +43,7 @@ def detect_memory() -> dict:
         return {"total_gb": None, "available_gb": None, "percent_used": None}
 
 
-def detect_gpu() -> list:
+def _detect_nvidia() -> list:
     """Detect NVIDIA GPUs via nvidia-smi without assuming CUDA drivers are installed."""
     exe = shutil.which("nvidia-smi")
     if not exe:
@@ -68,6 +70,7 @@ def detect_gpu() -> list:
                 continue
             gpus.append({
                 "name": parts[0][:120],
+                "backend": "nvidia_cuda",
                 "vram_total_gb": round(total_mib / 1024.0, 2),
                 "vram_free_gb": round(free_mib / 1024.0, 2),
                 "utilization_percent": round(util, 1) if util is not None else None,
@@ -76,6 +79,31 @@ def detect_gpu() -> list:
         return gpus
     except Exception:
         return []
+
+
+def _detect_rocm():
+    if platform.system() != "Linux" or not shutil.which("rocm-smi"):
+        return []
+    try:
+        out = subprocess.run([shutil.which("rocm-smi"), "--showmeminfo", "vram", "--json"], capture_output=True, text=True, timeout=4)
+        if out.returncode != 0:
+            return []
+        rows = json.loads(out.stdout)
+        result = []
+        for name, data in rows.items():
+            if not name.startswith("card"):
+                continue
+            total = int(data["VRAM Total Memory (B)"])
+            used = int(data["VRAM Total Used Memory (B)"])
+            if 0 <= used <= total and total:
+                result.append({"name": name, "backend": "amd_rocm", "vram_total_gb": round(total / GB, 2), "vram_free_gb": round((total-used)/GB, 2), "utilization_percent": None, "driver": None})
+        return result
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+        return []
+
+
+def detect_gpu():
+    return _detect_nvidia() + _detect_rocm()
 
 
 def detect_disk(path=None) -> dict:
@@ -94,83 +122,32 @@ def detect_disk(path=None) -> dict:
 
 
 def detect_inference_backend(gpus: list) -> dict:
-    """Select NVIDIA CUDA acceleration when a compatible GPU is present, else CPU-only fallback."""
-    max_vram = max((g.get("vram_total_gb") or 0.0 for g in gpus), default=0.0)
-    if gpus and max_vram >= 4.0:
-        return {
-            "backend": "nvidia_cuda",
-            "gpu_acceleration": True,
-            "max_vram_gb": round(max_vram, 2),
-            "device_name": gpus[0].get("name", "NVIDIA GPU"),
-        }
-    return {
-        "backend": "cpu_only",
-        "gpu_acceleration": False,
-        "max_vram_gb": round(max_vram, 2),
-        "device_name": "CPU",
-    }
+    if platform_compat.host_info()["apple_silicon"]:
+        return {"backend":"apple_metal", "gpu_acceleration":True, "max_vram_gb":None, "device_name":"Apple Silicon (unified memory)"}
+    gpu = max(gpus, key=lambda g:g.get("vram_total_gb") or 0, default={})
+    vram = gpu.get("vram_total_gb") or 0
+    return {"backend":gpu.get("backend", "nvidia_cuda") if vram >= 4 else "cpu_only",
+            "gpu_acceleration":vram >= 4, "max_vram_gb":vram, "device_name":gpu.get("name") or "CPU"}
 
 
-def recommend_profile(memory: dict, gpus: list) -> dict:
-    """Suggest a Jarvis profile and local models based on actual detected RAM and VRAM."""
-    ram_gb = memory.get("total_gb")
-    max_vram = max((g.get("vram_total_gb") or 0.0 for g in gpus), default=0.0)
+def recommend_profile(memory, gpus):
+    from . import config, providers
+    ram = memory.get("total_gb")
     backend = detect_inference_backend(gpus)
-    if ram_gb is not None and ram_gb <= 10.0 and max_vram < 6.0:
-        return {
-            "profile": "low-memory",
-            "tier": "8 GB / low-memory CPU",
-            "inference_backend": backend["backend"],
-            "everyday_model": "qwen3:4b",
-            "technical_model": "qwen3:4b",
-            "coder_model": "qwen2.5-coder:1.5b",
-            "candidate_families": ["qwen3:4b", "nemotron-mini:4b"],
-            "whisper_model": "base.en",
-            "estimated_ram_gb": 5.5,
-            "reason": f"Detected {ram_gb:.1f} GB system RAM with no >=6 GB dedicated GPU; smaller models keep memory pressure manageable.",
-            "note": "Estimates only; real speed and memory use depend on quantization and active apps.",
-        }
-    if max_vram >= 12.0 and (ram_gb is None or ram_gb >= 16.0):
-        return {
-            "profile": "standard",
-            "tier": "GPU-accelerated workstation (12+ GB VRAM)",
-            "inference_backend": backend["backend"],
-            "everyday_model": "qwen3:4b",
-            "technical_model": "qwen3:8b",
-            "coder_model": "qwen2.5-coder:7b",
-            "candidate_families": ["qwen3:8b", "qwen3:14b", "nemotron-mini:4b", "nemotron:latest", "gpt-oss:20b"],
-            "whisper_model": "small.en",
-            "estimated_ram_gb": 9.0,
-            "reason": f"Detected {max_vram:.1f} GB GPU VRAM" + (f" and {ram_gb:.1f} GB RAM" if ram_gb else "") + "; standard and 14B-class models fit comfortably with GPU acceleration.",
-            "note": "Estimates only; real speed depends on Ollama GPU offload and drivers.",
-        }
-    if max_vram >= 6.0:
-        return {
-            "profile": "standard",
-            "tier": "GPU-accelerated laptop/desktop (6-11 GB VRAM)",
-            "inference_backend": backend["backend"],
-            "everyday_model": "qwen3:4b",
-            "technical_model": "qwen3:8b",
-            "coder_model": "qwen2.5-coder:7b",
-            "candidate_families": ["qwen3:4b", "qwen3:8b", "nemotron-mini:4b"],
-            "whisper_model": "small.en",
-            "estimated_ram_gb": 7.5,
-            "reason": f"Detected {max_vram:.1f} GB GPU VRAM; 4B-8B Q4_K_M models fit in VRAM without spilling to system RAM.",
-            "note": "Estimates only; keep only one 8B model resident at a time on 8 GB VRAM.",
-        }
-    return {
-        "profile": "standard",
-        "tier": "Standard desktop (16 GB+ RAM, CPU-only fallback)",
-        "inference_backend": backend["backend"],
-        "everyday_model": "qwen3:4b",
-        "technical_model": "qwen3:8b",
-        "coder_model": "qwen2.5-coder:7b",
-        "candidate_families": ["qwen3:4b", "nemotron-mini:4b", "qwen3:8b"],
-        "whisper_model": "small.en",
-        "estimated_ram_gb": 9.0,
-        "reason": "No >=6 GB NVIDIA GPU detected; using CPU-only fallback profile on 16 GB+ RAM.",
-        "note": "Estimates only; switch to low-memory if other heavy applications are open.",
-    }
+    vram = backend.get("max_vram_gb") or 0
+    low = ram is None or ram < 16
+    name = "low-memory" if low else "standard"
+    profile = config.PERFORMANCE_PROFILES[name]
+    families = list(dict.fromkeys(profile[k] for k in ("everyday_model","model","coder_model")))
+    if not low and (vram >= 20 or (backend["backend"] == "apple_metal" and ram >= 32)):
+        families += ["gpt-oss:20b", "nemotron-3.5-lightning"]
+    return {"profile":name, "tier":"8 GB / low-memory CPU" if low else "Standard host",
+            "inference_backend":backend["backend"],"everyday_model":profile["everyday_model"],
+            "technical_model":profile["model"],"coder_model":profile["coder_model"],
+            "candidate_families":families, "whisper_model":profile["whisper_model"],
+            "estimated_ram_gb":5.5 if low else 12,
+            "reason":f"Detected RAM {ram} GiB, backend {backend['backend']}; runtime fit must still be checked.",
+            "note":"Planning estimates only; installed size, current available memory and context affect actual fit."}
 
 
 def summary(disk_path=None) -> dict:
@@ -191,32 +168,24 @@ def summary(disk_path=None) -> dict:
     }
 
 
-def safety_preflight_model_check(model_id: str, hw_summary: dict | None = None) -> dict:
-    """Deterministic preflight check so a model never OOM-crashes an unfamiliar host."""
+def safety_preflight_model_check(model_id, hw_summary=None):
     from . import providers
-
     hw = hw_summary or summary()
+    key = providers.canonical_model(model_id)
+    if not key:
+        return {"safe":False,"model":model_id,"fallback":None,"reason":"Not an approved US model"}
+    spec = providers.MODEL_CATALOG[key]
     mem = hw.get("memory") or {}
-    ram_gb = float(mem.get("total_gb") or 8.0)
-    avail_gb = float(mem.get("available_gb") or ram_gb)
-    gpus = hw.get("gpus") or []
-    vram_gb = max((float(g.get("vram_total_gb") or 0.0) for g in gpus), default=0.0)
-    spec = providers.MODEL_CATALOG.get(model_id)
-    if not spec:
-        return {"safe": True, "model": model_id, "fallback": None, "reason": "Unlisted model; monitor memory."}
-
-    if vram_gb >= 4.0 and spec["min_vram_gb"] > vram_gb:
-        return {
-            "safe": False,
-            "model": model_id,
-            "fallback": "phi4-mini",
-            "reason": f"{model_id} requires ~{spec['min_vram_gb']} GB VRAM, host has {vram_gb} GB.",
-        }
-    if spec["min_ram_gb"] > ram_gb or spec["min_vram_gb"] > avail_gb + vram_gb:
-        return {
-            "safe": False,
-            "model": model_id,
-            "fallback": "phi4-mini",
-            "reason": f"{model_id} exceeds available host memory ({avail_gb:.1f} GB RAM free, {vram_gb:.1f} GB VRAM).",
-        }
-    return {"safe": True, "model": model_id, "fallback": None, "reason": "Fits within host RAM/VRAM budget."}
+    total, free = mem.get("total_gb"), mem.get("available_gb")
+    gpus=hw.get("gpus") or []
+    backend=(hw.get("inference_backend") or {}).get("backend")
+    possible = total is not None and free is not None and total >= spec["min_ram_gb"]
+    if possible:
+        if backend == "apple_metal":
+            possible = min(total*.70,free-1) >= spec["min_vram_gb"]
+        elif gpus:
+            possible = free >= 2 and any((g.get("vram_free_gb") or 0) >= spec["min_vram_gb"] for g in gpus)
+        else:
+            possible = free >= spec["min_vram_gb"] + 1
+    return {"safe":bool(possible), "model":model_id, "fallback":None,
+            "reason":"Fits estimated host budget" if possible else "Insufficient measured memory for model"}
