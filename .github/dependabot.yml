@@ -6,28 +6,37 @@ updates:
     schedule:
       interval: monthly
     open-pull-requests-limit: 3
+    versioning-strategy: increase-if-necessary
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
       npm:
         patterns: ["*"]
-        update-types: [minor, patch]
   - package-ecosystem: pip
     directory: "/"
     schedule:
       interval: monthly
     open-pull-requests-limit: 3
+    versioning-strategy: increase-if-necessary
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
       pip:
         patterns: ["*"]
-        update-types: [minor, patch]
   - package-ecosystem: cargo
     directory: "/rust/jarvis-core"
     schedule:
       interval: monthly
     open-pull-requests-limit: 3
+    versioning-strategy: lockfile-only
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
       cargo:
         patterns: ["*"]
-        update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
