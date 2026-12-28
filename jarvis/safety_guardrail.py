@@ -143,7 +143,9 @@ def _query_local_guardrail_ollama(
     ollama_url: str = "http://127.0.0.1:11434/api/generate",
 ) -> dict[str, Any] | None:
     """Query an independent local Ollama model on 127.0.0.1 inside strict untrusted-data fences."""
-    if not (ollama_url.startswith("http://127.0.0.1") or ollama_url.startswith("http://localhost")):
+    from . import providers, net
+    providers.require_us_model(model)
+    if not ollama_url.endswith("/api/generate") or not net.local_image_endpoint(ollama_url.removesuffix("/api/generate")):
         raise PermissionError("Safety Guardrail AI must only call a local loopback Ollama endpoint.")
     prompt = (
         "You are an independent, owner-only Safety Guardrail AI auditing a proposed self-improvement "
@@ -164,7 +166,7 @@ def _query_local_guardrail_ollama(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with net.urlopen(req, {"ollama_url":ollama_url.removesuffix("/api/generate")}, timeout=15, purpose="ollama", allow_redirects=False, bypass_proxy=True) as resp:
             raw = json.loads(resp.read(32_768).decode("utf-8", errors="replace"))
             inner = json.loads(raw.get("response") or "{}")
             verdict = str(inner.get("verdict") or "REJECT").strip().upper()

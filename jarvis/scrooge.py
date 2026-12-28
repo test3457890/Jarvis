@@ -36,6 +36,12 @@ def init_db(mem) -> None:
     with mem._lock:
         mem.db.executescript(
             """
+            CREATE TABLE IF NOT EXISTS scrooge_ledger (id TEXT PRIMARY KEY,kind TEXT,amount REAL,category TEXT,project TEXT,recurring INTEGER,month TEXT,note TEXT);
+            CREATE TABLE IF NOT EXISTS scrooge_orders (id TEXT PRIMARY KEY,name TEXT,quantity REAL,unit_cost REAL,sale_price REAL,fee_pct REAL,shipping_cost REAL,status TEXT);
+            CREATE TABLE IF NOT EXISTS scrooge_goals (id TEXT PRIMARY KEY,name TEXT,target REAL,saved REAL);
+            CREATE TABLE IF NOT EXISTS scrooge_bills (id TEXT PRIMARY KEY,name TEXT,amount REAL,due_day INTEGER,autopay INTEGER,last_paid_month TEXT);
+            CREATE TABLE IF NOT EXISTS scrooge_journal (id TEXT PRIMARY KEY,portfolio_id TEXT,thesis TEXT,risk TEXT,outcome TEXT);
+            CREATE TABLE IF NOT EXISTS scrooge_watchlist (symbol TEXT PRIMARY KEY,target_buy REAL,target_sell REAL,note TEXT);
             CREATE TABLE IF NOT EXISTS scrooge_portfolios (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -66,10 +72,10 @@ def init_db(mem) -> None:
 
 def create_portfolio(mem, cfg: dict, name: str, starting_cash: float = 10000.0) -> dict[str, Any]:
     domains.check_domain_access(cfg, "finance", write=False)
-    clean_name = str(name or "").strip()[:60]
+    clean_name = _label(name)[:60]
     if not clean_name:
         raise ValueError("Portfolio name is required.")
-    cash = float(starting_cash)
+    cash = _number(starting_cash,.01,100_000_000)
     if cash <= 0 or cash > 100_000_000:
         raise ValueError("Starting paper cash must be between 0 and 100,000,000.")
     init_db(mem)
@@ -102,8 +108,8 @@ def simulate_trade(
     op = str(side or "").strip().upper()
     if op not in ("BUY", "SELL"):
         raise ValueError("Trade side must be BUY or SELL.")
-    q = float(qty)
-    p = float(price)
+    q = _number(qty,.00000001)
+    p = _number(price,.00000001)
     if q <= 0 or p <= 0:
         raise ValueError("Quantity and price must be positive.")
 
@@ -223,8 +229,11 @@ def estimate_product_margin(
     ad_spend_per_unit: float = 0.0,
 ) -> dict[str, Any]:
     """Calculate net profit and margin for 3D-printed art, thumbnails, shirts, or digital goods."""
-    cost = float(unit_cost)
-    price = float(sale_price)
+    cost = _number(unit_cost)
+    price = _number(sale_price,.01)
+    platform_fee_pct = _number(platform_fee_pct,0,99.99)
+    shipping_cost = _number(shipping_cost)
+    ad_spend_per_unit = _number(ad_spend_per_unit)
     if price <= 0 or cost < 0 or platform_fee_pct < 0 or platform_fee_pct >= 100:
         raise ValueError("Provide valid non-negative costs and a positive sale price.")
     fee = round(price * (float(platform_fee_pct) / 100.0), 2)
@@ -238,6 +247,7 @@ def estimate_product_margin(
         "net_profit": net_profit,
         "margin_percent": margin_pct,
         "profitable": net_profit > 0,
+        "break_even_price": round((cost+shipping_cost+ad_spend_per_unit)/(1-platform_fee_pct/100),2),
     }
 
 
@@ -251,6 +261,253 @@ def estimate_product_margin(
     },
 )
 def scrooge_margin(ctx, unit_cost, sale_price, platform_fee_pct=15.0, shipping_cost=0.0):
+    domains.check_domain_access(ctx.cfg,"finance",write=False)
     res = estimate_product_margin(unit_cost, sale_price, platform_fee_pct=platform_fee_pct, shipping_cost=shipping_cost)
     return (f"Sale ${res['sale_price']:.2f} - Cost/Fees ${res['total_cost']:.2f} "
             f"= Net Profit ${res['net_profit']:.2f} ({res['margin_percent']:.1f}% margin)")
+
+
+# Local-only bookkeeping. Parameterized SQL and redacted labels; no financial network clients.
+import csv
+import datetime as dt
+import io
+import math
+from .memory import redact
+
+
+def _number(value, minimum=0, maximum=1e9):
+    n=float(value)
+    if not math.isfinite(n) or not minimum <= n <= maximum:
+        raise ValueError("Amount outside allowed range.")
+    return n
+
+
+def _label(value):
+    clean=redact(str(value or "").strip())[:500]
+    check_scrooge_compliance(clean)
+    return clean
+
+
+def _month(value=None):
+    value=value or dt.date.today().strftime("%Y-%m")
+    if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])",str(value)):
+        raise ValueError("Use YYYY-MM.")
+    return value
+
+
+def _finance(mem,cfg):
+    domains.check_domain_access(cfg,"finance",write=False)
+    init_db(mem)
+
+
+def _rows(mem,sql,args=()):
+    with mem._lock:
+        cursor=mem.db.execute(sql,args)
+        names=[x[0] for x in cursor.description]
+        return [dict(zip(names,row)) for row in cursor.fetchall()]
+
+
+def _write(mem,sql,args):
+    with mem._lock,mem.db:
+        return mem.db.execute(sql,args).rowcount
+
+
+def record_ledger_entry(mem,cfg,kind,amount,category="",project="",recurring=False,month=None,note=""):
+    _finance(mem,cfg)
+    if kind not in ("income","expense"): raise ValueError("Choose income or expense.")
+    key=secrets.token_hex(8)
+    _write(mem,"INSERT INTO scrooge_ledger VALUES (?,?,?,?,?,?,?,?)",(key,kind,_number(amount,0.01),_label(category),_label(project),int(bool(recurring)),_month(month),_label(note)))
+    return {"id":key}
+
+
+def list_ledger_entries(mem,cfg,month=None):
+    _finance(mem,cfg)
+    return _rows(mem,"SELECT * FROM scrooge_ledger WHERE month=? ORDER BY id",(_month(month),)) if month else _rows(mem,"SELECT * FROM scrooge_ledger ORDER BY month,id")
+
+
+def delete_ledger_entry(mem,cfg,id):
+    _finance(mem,cfg); return {"deleted":_write(mem,"DELETE FROM scrooge_ledger WHERE id=?",(id,))}
+
+
+def cashflow_summary(mem,cfg,month=None,tax_pct=20):
+    rows=list_ledger_entries(mem,cfg,_month(month))
+    income=sum(r["amount"] for r in rows if r["kind"]=="income")
+    expenses=sum(r["amount"] for r in rows if r["kind"]=="expense")
+    net=income-expenses
+    tax=max(0,net)*_number(tax_pct,0,100)/100
+    cats={}
+    for row in rows:
+        if row["kind"]=="expense": cats[row["category"]]=cats.get(row["category"],0)+row["amount"]
+    return {"income":round(income,2),"expenses":round(expenses,2),"net_profit":round(net,2),"tax_reserve":round(tax,2),"take_home":round(net-tax,2),"recurring_monthly_burn":round(sum(r["amount"] for r in rows if r["kind"]=="expense" and r["recurring"]),2),"category_breakdown":cats}
+
+
+def export_ledger_csv(mem,cfg,month=None):
+    rows=list_ledger_entries(mem,cfg,month)
+    out=io.StringIO()
+    cols=["id","kind","amount","category","project","recurring","month","note"]
+    writer=csv.DictWriter(out,fieldnames=cols);writer.writeheader()
+    for row in rows:
+        writer.writerow({k:("'"+v if isinstance(v,str) and v.startswith(("=","+","-","@","\t","\r")) else v) for k,v in row.items()})
+    return out.getvalue()
+
+
+def import_budget_csv(mem,cfg,text):
+    _finance(mem,cfg)
+    if not isinstance(text,str) or len(text.encode())>500000: raise ValueError("CSV limit is 500 KB.")
+    rows=list(csv.DictReader(io.StringIO(text)))
+    prepared=[]
+    for r in rows:
+        if r.get("kind") not in ("income","expense"): raise ValueError("CSV kind must be income or expense.")
+        prepared.append((secrets.token_hex(8),r["kind"],_number(r["amount"],0.01),_label(r.get("category")),_label(r.get("project")),int(str(r.get("recurring")).lower() in ("1","true","yes")),_month(r.get("month")),_label(r.get("note"))))
+    with mem._lock,mem.db:
+        mem.db.executemany("INSERT INTO scrooge_ledger VALUES (?,?,?,?,?,?,?,?)",prepared)
+    return {"imported":len(prepared)}
+
+
+def create_order(mem,cfg,name,quantity,unit_cost,sale_price,platform_fee_pct=15,shipping_cost=0):
+    _finance(mem,cfg);key=secrets.token_hex(8)
+    qty=_number(quantity,1);cost=_number(unit_cost);price=_number(sale_price,.01);fee=_number(platform_fee_pct,0,99.99);shipping=_number(shipping_cost)
+    result=estimate_product_margin(cost,price,platform_fee_pct=fee,shipping_cost=shipping)
+    _write(mem,"INSERT INTO scrooge_orders VALUES (?,?,?,?,?,?,?,?)",(key,_label(name),qty,cost,price,fee,shipping,"quoted"))
+    return {"id":key,**result}
+
+
+def update_order_status(mem,cfg,id,status):
+    _finance(mem,cfg)
+    if status not in ("quoted","in_progress","completed","paid","cancelled"): raise ValueError("Invalid status.")
+    return {"updated":_write(mem,"UPDATE scrooge_orders SET status=? WHERE id=?",(status,id))}
+
+
+def list_orders(mem,cfg):
+    _finance(mem,cfg);rows=_rows(mem,"SELECT * FROM scrooge_orders")
+    for r in rows:
+        r.update(estimate_product_margin(r["unit_cost"],r["sale_price"],platform_fee_pct=r["fee_pct"],shipping_cost=r["shipping_cost"]))
+        r["order_profit"]=round(r["net_profit"]*r["quantity"],2)
+    return rows
+
+
+def create_goal(mem,cfg,name,target):
+    _finance(mem,cfg);key=secrets.token_hex(8)
+    _write(mem,"INSERT INTO scrooge_goals VALUES (?,?,?,0)",(key,_label(name),_number(target,.01)));return {"id":key}
+
+
+def contribute_goal(mem,cfg,id,amount):
+    _finance(mem,cfg);return {"updated":_write(mem,"UPDATE scrooge_goals SET saved=saved+? WHERE id=?",(_number(amount,.01),id))}
+
+
+def list_goals(mem,cfg):
+    _finance(mem,cfg)
+    rows=_rows(mem,"SELECT * FROM scrooge_goals")
+    for r in rows:
+        r["remaining"]=max(0,r["target"]-r["saved"]);r["progress_pct"]=min(100,round(100*r["saved"]/r["target"],2))
+    return rows
+
+
+def add_bill(mem,cfg,name,amount,due_day,autopay=False):
+    _finance(mem,cfg);key=secrets.token_hex(8)
+    day=_number(due_day,1,31)
+    if day!=int(day):raise ValueError("Due day must be an integer.")
+    _write(mem,"INSERT INTO scrooge_bills VALUES (?,?,?,?,?,?)",(key,_label(name),_number(amount,.01),int(day),int(bool(autopay)),""));return {"id":key}
+
+
+def mark_bill_paid(mem,cfg,id,month=None):
+    _finance(mem,cfg);return {"updated":_write(mem,"UPDATE scrooge_bills SET last_paid_month=? WHERE id=?",(_month(month),id))}
+
+
+def list_bills(mem,cfg):
+    _finance(mem,cfg);return _rows(mem,"SELECT * FROM scrooge_bills")
+
+
+def upcoming_bills(mem,cfg,days=7,today=None):
+    import calendar
+    today=today or dt.date.today()
+    month=today.strftime("%Y-%m")
+    results=[]
+    for row in list_bills(mem,cfg):
+        if row["last_paid_month"]==month:continue
+        due=today.replace(day=min(row["due_day"],calendar.monthrange(today.year,today.month)[1]))
+        delta=(due-today).days
+        if delta<=days:results.append({**row,"due":due.isoformat(),"days":delta,"overdue":delta<0})
+    return sorted(results,key=lambda r:r["days"])
+
+
+def list_portfolios(mem,cfg):
+    _finance(mem,cfg)
+    return [portfolio_summary(mem,cfg,r["id"]) for r in _rows(mem,"SELECT id FROM scrooge_portfolios")]
+
+
+def portfolio_analytics(mem,cfg,portfolio_id):
+    base=portfolio_summary(mem,cfg,portfolio_id)
+    trades=_rows(mem,"SELECT * FROM scrooge_trades WHERE portfolio_id=? ORDER BY ts,rowid",(portfolio_id,))
+    holdings={};pnl=0;wins=0;sells=0;peak=base["starting_cash"];drawdown=0
+    for t in trades:
+        qty,cost=holdings.get(t["symbol"],(0,0))
+        q,p=t["qty"],t["price"]
+        if t["side"]=="BUY":
+            holdings[t["symbol"]]=(qty+q,(qty*cost+q*p)/(qty+q))
+        else:
+            gain=q*(p-cost);pnl+=gain;sells+=1;wins+=gain>0;holdings[t["symbol"]]=(qty-q,cost)
+            equity=base["starting_cash"]+pnl;peak=max(peak,equity);drawdown=max(drawdown,100*(peak-equity)/peak)
+    return {"realized_pnl":round(pnl,2),"closed_sells":sells,"win_rate_pct":round(100*wins/sells,2) if sells else None,"max_drawdown_pct":round(drawdown,2),"drawdown_basis":"realized equity only; no historical market marks"}
+
+
+def calculate_position_size(account,risk_pct,entry,stop):
+    account=_number(account,.01);risk=_number(risk_pct,0,100);entry=_number(entry,.01);stop=_number(stop,.01)
+    if entry==stop:raise ValueError("Entry and stop must differ.")
+    return {"simulated":True,"quantity":math.floor(min(account/entry,account*risk/100/abs(entry-stop)))}
+
+
+def add_trade_journal(mem,cfg,portfolio_id,thesis,risk="",outcome=""):
+    _finance(mem,cfg);portfolio_summary(mem,cfg,portfolio_id);key=secrets.token_hex(8)
+    _write(mem,"INSERT INTO scrooge_journal VALUES (?,?,?,?,?)",(key,portfolio_id,_label(thesis),_label(risk),_label(outcome)));return {"id":key}
+
+
+def list_trade_journal(mem,cfg,portfolio_id):
+    _finance(mem,cfg);return _rows(mem,"SELECT * FROM scrooge_journal WHERE portfolio_id=?",(portfolio_id,))
+
+
+def upsert_watchlist(mem,cfg,symbol,target_buy,target_sell,note=""):
+    _finance(mem,cfg);symbol=_label(symbol).upper()
+    if not re.fullmatch(r"[A-Z0-9.]{1,12}",symbol):raise ValueError("Invalid ticker.")
+    _write(mem,"INSERT OR REPLACE INTO scrooge_watchlist VALUES (?,?,?,?)",(symbol,_number(target_buy,.01),_number(target_sell,.01),_label(note)));return {"symbol":symbol}
+
+
+def remove_watchlist(mem,cfg,symbol):
+    _finance(mem,cfg);return {"deleted":_write(mem,"DELETE FROM scrooge_watchlist WHERE symbol=?",(symbol.upper(),))}
+
+
+def list_watchlist(mem,cfg):
+    _finance(mem,cfg);return _rows(mem,"SELECT * FROM scrooge_watchlist")
+
+
+def backtest_sma_csv(mem,cfg,text,short=5,long=20):
+    _finance(mem,cfg)
+    if not isinstance(text,str) or len(text.encode())>500000 or not 1<=short<long<=250:raise ValueError("Invalid CSV size or SMA periods.")
+    rows=[(dt.date.fromisoformat(r["date"]),_number(r["close"],.01)) for r in csv.DictReader(io.StringIO(text))]
+    if len(rows)<=long or any(a[0]>=b[0] for a,b in zip(rows,rows[1:])):raise ValueError("Use sufficient strictly ordered dates.")
+    cash=10000.;shares=0;signal=False
+    prices=[r[1] for r in rows]
+    trades=0
+    for i in range(long,len(prices)):
+        # Previous close generates signal; execute at next close. No lookahead.
+        buy=sum(prices[i-short:i])/short>sum(prices[i-long:i])/long
+        if buy and not signal:shares=cash/prices[i];cash=0;trades+=1
+        elif signal and not buy:cash=shares*prices[i];shares=0;trades+=1
+        signal=buy
+    return {"simulated":True,"starting_cash":10000,"final_equity":round(cash+shares*prices[-1],2),"trades":trades,"note":"Hypothetical, excludes fees/slippage."}
+
+
+@skill("Calculate simulated risk position size.",params={"account":("number","Paper account",True),"risk_pct":("number","Risk percentage",True),"entry":("number","Entry",True),"stop":("number","Stop",True)})
+def scrooge_position_size(ctx,account,risk_pct,entry,stop):
+    domains.check_domain_access(ctx.cfg,"finance",write=False)
+    return str(calculate_position_size(account,risk_pct,entry,stop))
+
+
+@skill("Summarize local ledger cashflow.",params={})
+def scrooge_cashflow(ctx):
+    return str(cashflow_summary(ctx.memory,ctx.cfg))
+
+
+@skill("List upcoming and overdue local recurring bills.",params={})
+def scrooge_upcoming_bills(ctx):
+    return str(upcoming_bills(ctx.memory,ctx.cfg))

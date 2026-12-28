@@ -334,7 +334,7 @@ def handle(req: dict) -> dict:
         if eng == "kokoro":
             return _synth_kokoro_pytorch(text, voice, speed, out_path)
         if eng == "qwen3_tts":
-            return _synth_qwen3_tts(text, voice, str(req.get("instruct") or ""), device, model_dir, out_path)
+            raise PermissionError("Qwen TTS is blocked by mandatory US-only policy.")
         if eng == "chatterbox":
             return _synth_chatterbox(text, voice, device, out_path)
         raise ValueError(f"Unsupported neural worker engine '{eng}'.")

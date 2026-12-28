@@ -94,20 +94,15 @@ def test_portable_bootstrap_integrity_vault_backup_and_recovery(tmp_path):
     assert portable.check_sqlite_integrity(db_path)["ok"] is True
 
 
-def test_hardware_aware_qwen_nemotron_gpt_oss_selection():
-    storage = providers.estimate_model_storage(["qwen3:8b", "nemotron-mini:4b", "gpt-oss:20b"])
-    assert storage["total_disk_gb"] > 20.0
-    assert storage["peak_vram_gb"] == 15.0
-
-    hw_8gb = {"memory": {"total_gb": 32.0}, "gpus": [{"name": "RTX 4060", "vram_total_gb": 8.0}]}
-    hw_16gb = {"memory": {"total_gb": 32.0}, "gpus": [{"name": "Quadro RTX 5000", "vram_total_gb": 16.0}]}
-    cfg = {"mode": "everyday", "model": "qwen3:8b", "everyday_model": "qwen3:4b", "coder_model": "qwen2.5-coder:7b"}
-
-    pick_8 = providers.select_model_for_hardware(cfg, hw_8gb, ["nemotron-mini:4b", "gpt-oss:20b"], "hello")
-    assert pick_8["model"] == "nemotron-mini:4b"  # gpt-oss:20b excluded on 8 GB VRAM
-
-    pick_16 = providers.select_model_for_hardware(cfg, hw_16gb, ["nemotron-mini:4b", "gpt-oss:20b"], "analyze concurrency architecture")
-    assert pick_16["model"] == "gpt-oss:20b"
+def test_hardware_aware_us_model_selection():
+    storage = providers.estimate_model_storage(["granite3.3:8b","phi4-mini","gpt-oss:20b"])
+    assert storage["total_disk_gb"] > 20
+    assert storage["peak_vram_gb"] == 18
+    hw={"memory":{"total_gb":32,"available_gb":25},"gpus":[{"vram_total_gb":8,"vram_free_gb":7}]}
+    cfg={"mode":"everyday"}
+    assert providers.select_model_for_hardware(cfg,hw,["phi4-mini","gpt-oss:20b"],"hello")["model"]=="phi4-mini"
+    hw["gpus"]=[{"vram_total_gb":24,"vram_free_gb":22}]
+    assert providers.select_model_for_hardware(cfg,hw,["phi4-mini","gpt-oss:20b"],"analyze architecture")["model"]=="gpt-oss:20b"
 
 
 def test_offline_knowledge_library_incremental_sync_hybrid_search_and_isolation(tmp_path):

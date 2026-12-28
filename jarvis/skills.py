@@ -648,3 +648,8 @@ SKILLS["read_note"]["untrusted"] = True
 
 # Load the other skill modules (they register themselves with @skill).
 from . import planner, comms, coder, nomad, online, images, documents, filejobs, cloudprovider, scrooge, cyber_defense  # noqa: E402,F401
+
+@skill("Report measured PC health and available sensors.",params={})
+def pc_health_report(ctx):
+    from . import pc_health
+    return str(pc_health.evaluate_health(ctx.cfg))

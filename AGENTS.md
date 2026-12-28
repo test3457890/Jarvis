@@ -4,6 +4,81 @@ Read this first. Keep changes small, tested and honest. Do not remove existing f
 data handling or security controls. Never describe Jarvis as "the best" without a defined
 comparison and evidence.
 
+## Non-Negotiable Architecture & Policy Rules (ALL AI Contributors MUST Enforce)
+
+These requirements take precedence over older descriptions below. They are release gates,
+not claims that an incomplete implementation has passed. Do not bypass a gate, weaken a
+test to obtain a pass, or push changes to main until all five verification gates pass.
+
+1. **US open-weight models only.** `us_models_only = True` by default and fail closed.
+   Never select, recommend, download, bundle or invoke non-approved models, including
+   qwen*, qwq*, deepseek*, glm*, chatglm*, yi*, baichuan*, internlm*, minimax*, kimi*,
+   moonshot*, ernie*, doubao*, hunyuan*. Exact approved models: everyday
+   `nemotron-3.5-bolt:e4b` / low-memory `phi4-mini`; TUKI technical
+   `granite3.3:8b` / low-memory `phi4-mini` / `nemotron-3.5-lightning` or
+   `gpt-oss:20b` on a fitting 20+ GB VRAM or 32+ GB Apple Silicon host;
+   coding `granite-code:8b` / low-memory `granite-code:3b`;
+   vision `gemma3:4b`; embeddings `nomic-embed-text`.
+   One exact allowlist in `providers.is_us_model()`, enforced at hardware routing,
+   `Brain._chat()` and all inference entry points, `App.models_operation()`, setup,
+   portable bundles and `cap_ai.US_OPEN_MODELS`. Unknown identifiers and unverified
+   backends must not be treated as approved. Local name approval is not weight attestation.
+2. **Dynamic routing.** `dynamic_model_selection = True`. Offer `portable-2tb`
+   and `portable.portable_model_bundle_plan(2000)` for preloading approved multi-tier
+   models. At runtime select only installed, approved, role-compatible models with
+   a conservative fit to detected total and available RAM, dedicated/free VRAM or
+   Apple Silicon unified memory and actual thermal/battery state. Refuse to invoke an
+   unsafe or unknown fit. Report the selection reason and exclusions. Do not claim
+   that an estimate proves an OOM can never happen.
+3. **Cross-platform.** `platform_compat.py` detects Windows, macOS Intel/arm64 and
+   Linux Wayland/X11/headless. `hardware.py` supports NVIDIA nvidia-smi, Apple
+   Silicon Metal (~70% usable unified memory), Linux AMD rocm-smi and CPU fallback.
+   Non-portable data: %APPDATA%/Jarvis, ~/Library/Application Support/Jarvis,
+   $XDG_CONFIG_HOME/jarvis or ~/.config/jarvis. Portable data remains portable_data/
+   independent of mount path. Generate Jarvis-Portable.bat, Jarvis-Portable.command
+   and Jarvis-Portable.sh, do not open a browser on headless Linux, provide per-user
+   watchdog installers (Windows Task Scheduler with optional morning wake,
+   macOS launchd LaunchAgent, Linux systemd --user). Preserve existing user data.
+4. **Scrooge Money Mode.** Local SQLite side-hustle ledger (scrooge_ledger), recurring
+   burn/tax reserve, orders (scrooge_orders) with margin/break-even, bills
+   (scrooge_bills) and upcoming/overdue alerts, savings goals (scrooge_goals), offline
+   CSV export/import with memory.redact PII/card stripping. Paper-only: realized P&L,
+   win rate, max drawdown, risk position sizing, journal, watchlist, offline SMA CSV
+   backtest. All Scrooge operations enforce domains.check_domain_access(cfg,
+   "finance", write=False), block in Lockdown, and never perform real bank or brokerage
+   writes. Expose /api/scrooge and #scrooge-panel; register and allow on Scrooge profile
+   scrooge_margin, scrooge_position_size, scrooge_cashflow, scrooge_upcoming_bills.
+5. **Session and watchdog.** session_state.py, watchdog.py, /api/health, /api/session,
+   #resume-banner. SHA-256 deduplication of redacted checkpoints in memory.db kv plus
+   atomic session-state.json; distinguish crashes from intentional stops (watchdog.stop).
+   Offer resume without silently replaying risky actions or bypassing confirmation.
+   python -m jarvis watchdog probes loopback /api/health (only ok/service, validate
+   Host/Origin, no secrets) and Ollama /api/tags; detect crashes and hangs, exponential
+   backoff with crash-loop breaker, Active Hours and intentional stop; Arbiter KILL
+   flag is read-only and must never be overridden.
+6. **PC health.** pc_health.py, /api/pc-health, #pchealth-panel, pc_health_report
+   skill. Genuine CPU/GPU/battery readings only; missing readings are None/N/A.
+   Warn/throttle at 78 C, pause nonurgent work at 84 C; battery Eco Mode, 80% charge
+   limit advisory when plugged in at 100%, Active Hours rest window, quiet restart
+   recommendation. Idle/off-demand Ollama model unload on numeric loopback only,
+   effective_keep_alive preserves low-memory zero. SQLite WAL and synchronous=NORMAL,
+   destination journal_mode=DELETE in recovery.backup for self-contained deserialize
+   restores; prune_backups and bounded audit-log rotation via enforce_ssd_hygiene.
+
+### Mandatory verification before merge to main
+
+- `bash -n scripts/install_watchdog_macos.sh && bash -n scripts/install_watchdog_linux.sh`
+- Extract the script from jarvis/ui.html and run `node --check`. Verify no global
+  declarations named confirm, alert or open.
+- `python3 -m pytest -q`: all non-Windows tests pass, no failures. Dedicated tests
+  cover all six rules including 8 GB CPU, 16 GB+RTX, 32 GB Apple Silicon, three OS
+  launchers, money mode, watchdog/resume, PC health, and denied models at boundaries.
+- `cargo test --manifest-path rust/jarvis-core/Cargo.toml`: all Rust tests pass.
+- `python3 -m jarvis security-audit`: all checks PASS.
+- Record exact test counts, skipped cases, remaining real-hardware limitations and
+  final commit SHA. Merge against current main, resolve conflicts without weakening
+  the rules, and preserve any existing user data/features.
+
 ## Architecture
 
 Jarvis is a single local Python process. `python -m jarvis` starts a loopback HTTP server that serves

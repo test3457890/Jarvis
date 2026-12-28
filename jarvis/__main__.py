@@ -12,12 +12,13 @@ import getpass
 import os
 import re
 import secrets
+import signal
 import shutil
 import subprocess
 import sys
 import threading
 import time
-import webbrowser
+from . import platform_compat, pc_health, session_state, scrooge, watchdog
 
 from . import (
     agents, appactions, assistants, bgtasks, browser_auto, clipboard, cloudprovider, companion, config, connections, connectors,
@@ -39,7 +40,11 @@ class App:
         watchchecks.init_db(self.memory)
         self.brain = Brain(cfg, self.memory)
         workflows.init_db(self.memory)
-        bgtasks.recover_interrupted(self.memory)
+        recovered = bgtasks.recover_interrupted(self.memory)
+        scrooge.init_db(self.memory)
+        self.session = session_state.SessionState(self.memory)
+        if start_watchdog or use_voice:
+            self.session.mark_started(len(recovered))
         monitors.init_db(self.memory)
         macros.init_db(self.memory)
         self._workflow_cancelled = threading.Event()
@@ -312,6 +317,74 @@ class App:
             "injection_flagged": injection,
         }
 
+    def scrooge_operation(self,data=None):
+        if data and data.get("action") in ("enable","disable"):
+            if self.cfg.get("lockdown") and data["action"]=="enable":
+                raise PermissionError("Finance is blocked in Lockdown.")
+            self.cfg["domain_permissions"]={**(self.cfg.get("domain_permissions") or {}),"finance":data["action"]=="enable"}
+            config.save(self.cfg)
+            return {"enabled":self.cfg["domain_permissions"]["finance"]}
+        if not data:
+            enabled=bool((self.cfg.get("domain_permissions") or {}).get("finance")) and not self.cfg.get("lockdown")
+            if not enabled:return {"enabled":False}
+            return {"enabled":True,"cashflow":scrooge.cashflow_summary(self.memory,self.cfg),"orders":scrooge.list_orders(self.memory,self.cfg),"bills":scrooge.upcoming_bills(self.memory,self.cfg),"goals":scrooge.list_goals(self.memory,self.cfg),"portfolios":scrooge.list_portfolios(self.memory,self.cfg)}
+        actions={name:getattr(scrooge,name) for name in ("record_ledger_entry","list_ledger_entries","delete_ledger_entry","cashflow_summary","export_ledger_csv","import_budget_csv","create_order","update_order_status","list_orders","create_goal","contribute_goal","list_goals","add_bill","mark_bill_paid","list_bills","upcoming_bills","create_portfolio","simulate_trade","portfolio_summary","portfolio_analytics","list_portfolios","add_trade_journal","list_trade_journal","upsert_watchlist","remove_watchlist","list_watchlist","backtest_sma_csv")}
+        domains.check_domain_access(self.cfg,"finance",write=False)
+        action=data.get("action")
+        args=data.get("args") or {}
+        if not isinstance(args,dict):raise ValueError("Arguments must be an object.")
+        if action=="upcoming_bills" and "today" in args:raise ValueError("Use current date.")
+        if action=="calculate_position_size":return scrooge.calculate_position_size(**args)
+        if action not in actions:raise ValueError("Unknown local finance action.")
+        return {"result":actions[action](self.memory,self.cfg,**args)}
+
+    def _checkpoint(self,**extras):
+        return self.session.checkpoint(active_assistant=self.brain.assistant,assistant_setting=self.cfg.get("assistant","auto"),mode=self.cfg.get("mode","everyday"),conversation_id=self.brain.conversation_id,active_project=self.cfg.get("active_project",""),**extras)
+
+    def session_operation(self,data=None):
+        action=(data or {}).get("action")
+        if action=="checkpoint":
+            self._checkpoint(workspace_tab=str(data.get("workspace_tab",""))[:60])
+        elif action=="dismiss":
+            self.session.offer=None
+        elif action=="resume":
+            offer=self.session.offer or {}
+            with self.brain._lock,self._settings_lock:
+                if offer.get("mode") in config.MODES:self.cfg["mode"]=offer["mode"]
+                if offer.get("assistant_setting") in assistants.CHOICES:self.cfg["assistant"]=offer["assistant_setting"]
+                cid=offer.get("conversation_id")
+                if cid and any(c.get("id")==cid for c in self.memory.list_conversations()):
+                    self.brain.conversation_id=cid
+                    self.brain.history=self.memory.recent_messages(self.cfg.get("history_turns",12),conversation_id=cid)
+                self.brain.ctx.pending=None
+                config.save(self.cfg)
+            self.session.offer=None
+            return {"resumed":True,"workspace_tab":offer.get("workspace_tab",""),"mode":self.cfg["mode"]}
+        elif action=="intentional_stop":
+            self.session.mark_clean_shutdown(True)
+        elif action=="clear_stop":
+            self.session.clear_stop()
+        elif action is not None:
+            raise ValueError("Unknown session operation.")
+        return {"resume_offer":self.session.offer,"intentional_stop":self.session.stop_path.exists()}
+
+    def pc_health_operation(self,data=None):
+        action=(data or {}).get("action")
+        if action=="unload_vram":
+            if self._turn_lock.locked():raise ValueError("Stop current work before unloading.")
+            return pc_health.unload_ollama_models(self.cfg)
+        if action=="ssd_hygiene":
+            if self.cfg.get("lockdown"):raise PermissionError("Maintenance blocked during Lockdown.")
+            return pc_health.enforce_ssd_hygiene(self.cfg)
+        if action=="save":
+            profile=data.get("profile")
+            if profile not in ("balanced","eco","performance"):raise ValueError("Unknown health profile.")
+            self.cfg["pc_health_profile"]=profile
+            config.save(self.cfg)
+        elif action is not None:
+            raise ValueError("Unknown PC health action.")
+        return pc_health.evaluate_health(self.cfg)
+
     def models_operation(self, data=None):
         """Inspect locally installed Ollama models and assign one to an assistant role."""
         with self.brain._lock, self._settings_lock:
@@ -324,16 +397,18 @@ class App:
                     raise ValueError('Choose a model role and an installed model.')
                 if installed is None:
                     raise ValueError('Ollama is unavailable. Start it and refresh models.')
+                providers.require_us_model(name, {'everyday_model':'everyday', 'model':'reasoning', 'coder_model':'coding'}[role])
                 if name not in installed:
                     raise ValueError('Choose a model reported as installed by Ollama.')
                 config.save({**self.cfg, role: name})
                 self.cfg[role] = name
             return {'reachable': installed is not None,
                     'models': [{'name': name, 'disk_bytes': size} for name, size in sorted((installed or {}).items())
-                               if not name.endswith(':latest')][:50],
+                               if providers.is_us_model(name) and not name.endswith(':latest')][:50],
                     'selected': {key:self.cfg.get(key) for key in ('everyday_model', 'model', 'coder_model', 'embed_model')},
                     'profile': self.cfg.get('performance_profile'), 'context_tokens': self.cfg.get('num_ctx'),
-                    'note': 'Ollama reports disk size, not RAM or speed. Model role compatibility is not verified.'}
+                    'selection': getattr(self.brain,'model_selection',None),
+                    'note': 'Only approved model names are selectable; runtime RAM/VRAM fit is estimated, not guaranteed.'}
 
     def provider_operation(self, data=None):
         with self.brain._lock, self._settings_lock:
@@ -355,6 +430,7 @@ class App:
                         candidate["local_chat_stream"] = bool(data["stream"])
                     if provider == "openai_local":
                         candidate["local_chat_model"] = localprovider.model_name(candidate.get("local_chat_model"))
+                        providers.require_us_model(candidate["local_chat_model"])
                     config.save(candidate)
                     self.cfg.update(candidate)
                     self.brain._missing_models.clear()
@@ -364,9 +440,9 @@ class App:
                     self.emit("toggles", self.state())
                 elif data.get("action") == "models":
                     if self.cfg.get("chat_provider") == "openai_local":
-                        extra["models"] = localprovider.models(self.cfg)
+                        extra["models"] = [m for m in localprovider.models(self.cfg) if providers.is_us_model(m)]
                     else:
-                        extra["models"] = sorted((setupwizard.installed_ollama(self.cfg) or {}).keys())[:100]
+                        extra["models"] = sorted(m for m in (setupwizard.installed_ollama(self.cfg) or {}) if providers.is_us_model(m))[:100]
                 else:
                     raise ValueError("Choose Save provider or List active provider models.")
             return {"provider":self.cfg.get("chat_provider", "ollama"),
@@ -474,6 +550,7 @@ class App:
         """Stop background work before the owning application closes its memory database."""
         self._watchdog_stop.set()
         self.stop()
+        self.session.mark_clean_shutdown(self.session.stop_path.exists())
         if self._watchdog_thread and self._watchdog_thread is not threading.current_thread():
             self._watchdog_thread.join(timeout=5)
 
@@ -1127,6 +1204,8 @@ class App:
                 for key in ("jarvis_speech_engine", "tuki_speech_engine"):
                     if key in data:
                         val = str(data[key] or "auto").strip().lower()
+                        if val == "qwen3_tts":
+                            raise ValueError("Qwen TTS is prohibited by US-only policy.")
                         if val != "auto" and val not in speech_engines.ENGINES:
                             raise ValueError(f"Unknown speech engine '{val}'.")
                         updated[key] = val
@@ -1684,11 +1763,21 @@ class App:
             return
         self.greet()
         last_canvas = 0
+        last_hygiene = 0
         while not self._watchdog_stop.is_set():
             try:
                 for text in self.memory.pop_due_reminders():
                     self.notify(f"Reminder: {text}")
                 self.memory.purge_expired()
+                health=pc_health.evaluate_health(self.cfg)
+                if time.time()-last_hygiene>21600:
+                    pc_health.enforce_ssd_hygiene(self.cfg)
+                    last_hygiene=time.time()
+                if health["pause_background"]:
+                    if health["state"]=="thermal_pause" and not self._turn_lock.locked():
+                        pc_health.unload_ollama_models(self.cfg)
+                    self._watchdog_stop.wait(30)
+                    continue
                 watchchecks.run_due(self.memory, self.cfg, lambda message: self.notify(message, speak=False))
                 for alert in monitors.evaluate_all(self.memory):
                     self.notify(alert["message"], speak=False)
@@ -1804,6 +1893,8 @@ class App:
             self._turn_lock.release()
 
     def _handle(self, text, room_context="", via="typed"):
+        if not self.cfg.get("temporary_chat"):
+            self._checkpoint(last_prompt=text)
         self.emit("user", {"text": text, "via": via})
         self.emit("status", "thinking")
         switch = re.fullmatch(r"(?:jarvis[, :]+)?(?:switch to|turn on|use) (everyday|coding|briefing|talk)(?: mode)?[.!?]?",
@@ -1835,6 +1926,8 @@ class App:
                 model = self.brain.model_used
         if self._stream_spoken and self.speaker and not self.brain.cancelled.is_set():
             self.speaker.say(answer[self._stream_spoken:], self.brain.assistant)
+        if not self.cfg.get("temporary_chat"):
+            self._checkpoint(last_reply_preview=answer)
         self.reply(answer, speak=(not self._stream_spoken and not self.brain.cancelled.is_set() and
                                  (via == "voice" or self.cfg.get("speak_replies"))), assistant=label, model=model)
         if self.speaker:
@@ -2084,7 +2177,7 @@ def text_chat(app):
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="jarvis", description="Offline personal assistant")
-    p.add_argument("command", nargs="?", default="run", choices=["run", "doctor", "voice-check", "briefing", "setup", "security-audit"])
+    p.add_argument("command", nargs="?", default="run", choices=["run", "doctor", "voice-check", "briefing", "setup", "security-audit", "watchdog"])
     p.add_argument("--text", action="store_true", help="chat in the terminal instead of by voice")
     p.add_argument("--no-voice", action="store_true", help="don't use the microphone")
     p.add_argument("--mode", choices=config.MODES, help="Start in this mode")
@@ -2094,7 +2187,7 @@ def main(argv=None):
     p.add_argument("--floating", action="store_true", help="open HUD as an always-on-top compact floating assistant (requires pywebview)")
     p.add_argument("--tray", action="store_true", help="enable Windows system tray icon")
     p.add_argument("--hotkeys", action="store_true", help="enable Windows global hotkeys (Ctrl+Alt+J summon, Ctrl+Alt+Backspace kill switch)")
-    p.add_argument("--profile", choices=tuple(config.PERFORMANCE_PROFILES), help="Save a performance profile")
+    p.add_argument("--profile", choices=tuple(config.PERFORMANCE_PROFILES)+("portable-2tb",), help="Save a performance profile")
     args = p.parse_args(argv)
     # Speech models load from the local cache only. The setup wizard downloads them in a
     # separate process. This replaces the setting that Jarvis.bat used to provide.
@@ -2110,6 +2203,8 @@ def main(argv=None):
     elif args.mode == "talk":
         cfg["theme"] = "simple"
 
+    if args.command == "watchdog":
+        return watchdog.run(cfg,args.no_voice)
     if args.command == "doctor":
         return doctor(cfg)
     if args.command == "security-audit":
@@ -2137,7 +2232,12 @@ def main(argv=None):
         return 0
     if args.text:
         cfg["speak_replies"] = False
-        text_chat(App(cfg, use_voice=False, start_watchdog=True))
+        app = App(cfg, use_voice=False, start_watchdog=True)
+        try:
+            text_chat(app)
+        finally:
+            app.session.mark_clean_shutdown(True)
+            app.shutdown()
         return 0
 
     from .webui import serve
@@ -2151,30 +2251,34 @@ def main(argv=None):
     if args.hotkeys:
         from . import hotkeys
         hk_mgr = hotkeys.GlobalHotkeyManager(
-            on_summon=lambda: webbrowser.open(url),
+            on_summon=lambda: platform_compat.open_hud_url(url),
             on_kill_switch=app.stop,
         )
         hk_mgr.start()
     if args.tray:
         from . import tray
         tray_icon = tray.SystemTrayIcon(
-            on_open=lambda: webbrowser.open(url),
+            on_open=lambda: platform_compat.open_hud_url(url),
             on_stop=app.stop,
         )
         tray_icon.start()
+    if os.environ.get("JARVIS_WATCHDOG_CHILD") == "1" and os.name != "nt":
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
-        if (args.native or args.floating) and not args.no_browser:
+        if (args.native or args.floating) and not args.no_browser and platform_compat.host_info()["display"] != "headless":
             from . import native_shell
             if native_shell.launch_native_window(url, floating=bool(args.floating)):
                 return 0
             print("[native] pywebview not installed; falling back to default browser HUD.")
         if not args.no_browser:
-            webbrowser.open(url)
+            platform_compat.open_hud_url(url)
         while True:
             time.sleep(1)
     except KeyboardInterrupt:
+        app.session.mark_clean_shutdown(True)
         print("Goodbye.")
     finally:
+        app.shutdown()
         if hk_mgr:
             hk_mgr.stop()
         if tray_icon:

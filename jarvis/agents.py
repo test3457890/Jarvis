@@ -130,7 +130,7 @@ PROFILES = {
         ),
         memory_scope="private",
         max_steps=4,
-        allowed_tools=("calculate", "search_documents", "search_library"),
+        allowed_tools=("calculate", "search_documents", "search_library", "scrooge_margin", "scrooge_position_size", "scrooge_cashflow", "scrooge_upcoming_bills"),
         model_role="model",
     ),
     "cap_ai": AgentProfile(

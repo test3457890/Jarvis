@@ -14,7 +14,7 @@ from jarvis import config, hardware, memory, skills
 from jarvis.brain import Brain
 
 
-MODELS_TO_TEST = ("qwen3:4b", "qwen3:8b", "nemotron-mini:4b")
+MODELS_TO_TEST = ("phi4-mini", "granite3.3:8b", "nemotron-3.5-bolt:e4b")
 
 
 def _run_prompt(brain: Brain, model: str, prompt: str, *, use_tools: bool = False, think: bool = False) -> dict:
