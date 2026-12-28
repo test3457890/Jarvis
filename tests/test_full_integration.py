@@ -244,7 +244,10 @@ def test_sentinel_audit_github_prs_and_git_worktree(isolated_app, tmp_path, monk
     cfg, db, ctx, _ = isolated_app
     report = sentinel.audit_posture(cfg)
     assert len(report["checks"]) >= 8
-    assert any(c["id"] == "loopback_binding" and c["status"] == "pass" for c in report["checks"])
+    lb = next(c for c in report["checks"] if c["id"] == "loopback_binding")
+    assert lb["status"] == "not_verified"
+    assert lb["verification_level"] == "unverified_protection"
+    assert any(c["id"] == "network_posture" and c["status"] == "pass" and c["verification_level"] == "tested_enforcement" for c in report["checks"])
 
     # GitHub PRs read requires approval and internet
     cfg.update(allow_internet_tools=True, github_upload_repo="owner/repo")

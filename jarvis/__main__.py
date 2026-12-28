@@ -55,6 +55,9 @@ class App:
         self._turn_lock = threading.Lock()
         self._sensitive_lock = threading.Lock()
         self._sensitive_pending = None
+        self._session_manager = None
+        self._identity_vault = None
+        self._sentinel_shield = None
         self._watchdog_stop = threading.Event()
         self._watchdog_thread = None
         self._stream_spoken = 0
@@ -178,8 +181,38 @@ class App:
             "selected_speaker": self.cfg.get("speaker_device"),
         }
 
-    def security_operation(self, include_nomad=False):
-        return sentinel.audit_posture(self.cfg, include_nomad=include_nomad)
+    def attach_session_manager(self, manager):
+        self._session_manager = manager
+        if self._sentinel_shield is not None:
+            self._sentinel_shield._session_invalidator = manager.revoke_all
+
+    def _get_sentinel_shield(self):
+        from . import identity_vault, sentinel_shield
+        if self._identity_vault is None:
+            self._identity_vault = identity_vault.IdentityVault(
+                auto_lock_seconds=int(self.cfg.get("sentinel_vault_auto_lock_seconds", 300)),
+            )
+        if self._sentinel_shield is None:
+            def _revoke_app_pending():
+                count = 0
+                if self.brain.ctx.pending:
+                    self.brain.ctx.pending = None
+                    count += 1
+                with self._sensitive_lock:
+                    if self._sensitive_pending:
+                        self._sensitive_pending = None
+                        count += 1
+                return count
+
+            self._sentinel_shield = sentinel_shield.SentinelShield(
+                vault=self._identity_vault,
+                session_invalidator=(self._session_manager.revoke_all if self._session_manager else None),
+                approval_revoker=_revoke_app_pending,
+            )
+        return self._sentinel_shield
+
+    def security_operation(self, include_nomad=False, live_port=None):
+        return sentinel.audit_posture(self.cfg, include_nomad=include_nomad, live_port=live_port)
 
     def agents_operation(self):
         return {
@@ -568,6 +601,16 @@ class App:
         """Stop background work before the owning application closes its memory database."""
         self._watchdog_stop.set()
         self.stop()
+        if self._identity_vault is not None:
+            try:
+                self._identity_vault.lock()
+            except Exception:
+                pass
+        if self._sentinel_shield is not None:
+            try:
+                self._sentinel_shield.close()
+            except Exception:
+                pass
         self.session.mark_clean_shutdown(self.session.stop_path.exists())
         if self._watchdog_thread and self._watchdog_thread is not threading.current_thread():
             self._watchdog_thread.join(timeout=5)
@@ -1439,6 +1482,139 @@ class App:
             return sentinel_ops.export_incident_evidence(self.memory, title=str(data.get("title") or "incident"))
         raise ValueError("Choose fim_verify, secret_scan, firewall_preview, or export_evidence.")
 
+    def sentinel_shield_operation(self, data=None):
+        """Sentinel Privacy Shield: identity protection, breach intel, footprint, vault, GitHub privacy, containment."""
+        from . import github_privacy, sentinel_shield
+
+        shield = self._get_sentinel_shield()
+        if data is None:
+            snap = shield.dashboard_snapshot(self.cfg)
+            snap["github_hardening"] = github_privacy.github_hardening_report()
+            snap["supply_chain"] = github_privacy.audit_supply_chain(config.REPO_ROOT, self.cfg)
+            snap["credential_security"] = {
+                "os_backend": snap["vault_status"]["backend"],
+                "session_ttl_seconds": int(self.cfg.get("session_ttl_seconds", 14400)),
+                "active_hud_sessions": self._session_manager.active_count() if self._session_manager else 0,
+                "policy_fingerprint": secure.policy_fingerprint(self.cfg)[:16],
+            }
+            return snap
+
+        action = str(data.get("action") or "").strip().lower()
+        if action == "register_identity":
+            return shield.register_monitored_identity(
+                identity_type=str(data.get("identity_type") or ""),
+                label=str(data.get("label") or ""),
+                value=str(data.get("value") or ""),
+                owner_authorized=bool(data.get("owner_authorized", False)),
+                authorization_note=str(data.get("authorization_note") or "owner_self"),
+            )
+        if action == "remove_identity":
+            return {"removed": shield.remove_monitored_identity(str(data.get("id") or ""))}
+        if action == "toggle_monitoring":
+            enabled = bool(data.get("enabled", False))
+            if enabled and self.cfg.get("lockdown"):
+                raise PermissionError("Cannot enable monitoring while Lockdown is active.")
+            self.cfg["sentinel_monitoring_enabled"] = enabled
+            config.save(self.cfg)
+            return shield.monitoring_coverage_status(self.cfg)
+        if action == "configure_schedule":
+            return shield.configure_schedule(self.cfg, str(data.get("schedule") or ""), bool(data.get("enabled", False)))
+        if action == "run_check":
+            return shield.run_scheduled_check(self.cfg, str(data.get("schedule") or "manual"))
+        if action == "record_breach":
+            return shield.record_breach_finding(
+                source=str(data.get("source") or ""),
+                breach_date=str(data.get("breach_date") or "unknown"),
+                affected_categories=list(data.get("affected_categories") or []),
+                confidence=str(data.get("confidence") or "unverified"),
+                supporting_evidence=str(data.get("supporting_evidence") or ""),
+                recommended_measures=list(data.get("recommended_measures") or []),
+                source_verified=bool(data.get("source_verified", False)),
+                affects_owner_requested=bool(data.get("affects_owner", False)),
+            )
+        if action == "create_removal":
+            return shield.create_removal_request(
+                workflow_type=str(data.get("workflow_type") or ""),
+                target_site=str(data.get("target_site") or ""),
+                subject_label=str(data.get("subject_label") or ""),
+                procedure_summary=str(data.get("procedure_summary") or ""),
+                target_url=str(data.get("target_url") or ""),
+                requires_id_doc=bool(data.get("requires_id_doc", False)),
+                follow_up_date=str(data.get("follow_up_date") or ""),
+            )
+        if action == "approve_removal":
+            return shield.approve_removal_request(
+                self.cfg,
+                str(data.get("id") or ""),
+                owner_approved=bool(data.get("owner_approved", False)),
+                approve_id_doc=bool(data.get("approve_id_doc", False)),
+            )
+        if action == "update_removal":
+            return shield.update_removal_status(
+                str(data.get("id") or ""),
+                status=str(data.get("status") or ""),
+                follow_up_date=data.get("follow_up_date"),
+                rejection_reason=str(data.get("rejection_reason") or ""),
+                verification_evidence=str(data.get("verification_evidence") or ""),
+            )
+        if action == "recovery_playbook":
+            return shield.get_recovery_playbook(str(data.get("scenario") or ""))
+        if action == "create_recovery_checklist":
+            return shield.prepare_recovery_checklist(
+                str(data.get("scenario") or ""),
+                str(data.get("incident_summary") or ""),
+            )
+        if action == "vault_lock":
+            return self._identity_vault.lock()
+        if action == "vault_status":
+            return self._identity_vault.status()
+        if action == "github_privacy_scan":
+            approved = list(self.cfg.get("sentinel_approved_scan_workspaces") or [])
+            if self.cfg.get("code_dir"):
+                approved.append(self.cfg["code_dir"])
+            approved.append(str(config.REPO_ROOT))
+            target = str(data.get("path") or self.cfg.get("code_dir") or config.REPO_ROOT)
+            return github_privacy.scan_workspace_privacy(
+                target,
+                approved_workspaces=approved,
+                scan_history_commits=int(data.get("history_commits", 10)),
+            )
+        if action == "github_hardening":
+            return github_privacy.github_hardening_report(data.get("repos"))
+        if action == "supply_chain_audit":
+            return github_privacy.audit_supply_chain(config.REPO_ROOT, self.cfg)
+        if action == "kill_switch":
+            res = shield.transition_incident_state(
+                self.cfg,
+                "LOCKDOWN",
+                reason=str(data.get("reason") or "Owner activated Sentinel security kill switch"),
+                actor="owner",
+            )
+            self.emit("state", self.state())
+            return res
+        if action == "transition_incident":
+            return shield.transition_incident_state(
+                self.cfg,
+                str(data.get("target_state") or ""),
+                reason=str(data.get("reason") or ""),
+                actor=str(data.get("actor") or "owner"),
+                owner_authenticated=bool(data.get("owner_authenticated", False)),
+                recovery_token=str(data.get("recovery_token") or ""),
+            )
+        if action == "issue_recovery_challenge":
+            return shield.issue_recovery_challenge(caller_role="owner")
+        if action == "revoke_remote_device":
+            return {"revoked": shield.revoke_remote_device(str(data.get("device_id") or ""))}
+        if action == "decide_pending_action":
+            return shield.decide_pending_action(
+                self.cfg,
+                str(data.get("id") or ""),
+                approve=bool(data.get("approve", False)),
+                nonce=str(data.get("nonce") or ""),
+                actor="owner",
+            )
+        raise ValueError("Unsupported sentinel-shield action.")
+
     def containers_operation(self, data=None):
         """Hardened Container & Isolated Execution Manager (Phase 7)."""
         from . import containers
@@ -2202,6 +2378,33 @@ def main(argv=None):
         from . import reference_routing, wellbeing, reference_notice
         return {"route": reference_routing, "wellbeing": wellbeing,
                 "reference-sync": reference_notice}[argv[0]].cli(argv[1:])
+    if argv and argv[0] == "sentinel-shield":
+        import json as _json
+        from pathlib import Path as _Path
+        from . import github_privacy, sentinel_shield
+        cfg = config.load()
+        sub = argv[1] if len(argv) > 1 else "status"
+        if sub == "scan-staged":
+            target = _Path(argv[2] if len(argv) > 2 else ".").resolve()
+            report = github_privacy.scan_workspace_privacy(target, scan_history_commits=0)
+            if report["staged_commit_blocked"]:
+                print(f"[SENTINEL BLOCKED] {report['finding_count']} sensitive finding(s) detected in staged changes.")
+                for f in report["findings"]:
+                    if f["scope"] == "staged_changes":
+                        print(f"  - {f['category']} ({f['severity']}) in {f['location']}:{f['line']} [fp:{f['fingerprint']}]")
+                return 1
+            print(f"[SENTINEL OK] No sensitive staged findings in {report['workspace']}.")
+            return 0
+        if sub == "supply-chain":
+            report = github_privacy.audit_supply_chain(config.REPO_ROOT, cfg)
+            print(_json.dumps(report, indent=2))
+            return 0
+        shield = sentinel_shield.SentinelShield()
+        try:
+            print(_json.dumps(shield.dashboard_snapshot(cfg), indent=2))
+        finally:
+            shield.close()
+        return 0
     if argv and argv[0] in ("reference", "knowledge"):
         from . import reference, knowledge
         return (reference if argv[0] == "reference" else knowledge).cli(argv[1:])
@@ -2240,7 +2443,9 @@ def main(argv=None):
         report = sentinel.audit_posture(cfg, include_nomad=True)
         print("Jarvis Sentinel Local Security Audit\n")
         for chk in report["checks"]:
-            print(f"  [{chk['status'].upper():4s}] {chk['label']}: {chk['detail']}")
+            st = chk["status"].upper().replace("_", " ")
+            lvl = chk.get("verification_level", "observed_runtime_state")
+            print(f"  [{st}] {chk['label']} ({lvl}): {chk['detail']}")
         return 0
     if args.command == "voice-check":
         return voice_check(cfg)

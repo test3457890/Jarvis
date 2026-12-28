@@ -836,11 +836,23 @@
       <div class="ng-table-wrap"><table class="ng-table" id="vs-packs-table"><thead><tr><th scope="col">Optional Voice Pack</th><th scope="col">License</th><th scope="col">Est. Size</th><th scope="col">Status</th></tr></thead><tbody></tbody></table></div>
     </details>
     <details id="sentinel-panel" name="assistant-tools">
-      <summary>Sentinel security &amp; MCP</summary>
-      <p class="hint">Defensive local security posture check, Finance/Health permission boundaries, and local stdio MCP server approvals. Nothing runs without explicit approval.</p>
-      <button id="sentinel-refresh" type="button">Run local security audit</button>
+      <summary>Sentinel Privacy Shield &amp; MCP</summary>
+      <p class="hint">Defensive local security verification, identity protection, breach intelligence, digital footprint tracking, isolated vault status, GitHub privacy scanner, and incident containment. Sensitive identifiers are redacted by default; nothing runs without explicit owner authorization.</p>
+      <div class="memory-actions" style="margin-bottom:8px;flex-wrap:wrap;gap:6px">
+        <button id="sentinel-refresh" type="button">Run local security audit</button>
+        <button id="sentinel-shield-refresh" type="button">Refresh Privacy Shield</button>
+        <button id="sentinel-github-scan" type="button">Scan local Git privacy</button>
+        <button id="sentinel-vault-lock" type="button">Lock Identity Vault</button>
+        <button id="sentinel-kill-switch" type="button" style="border-color:var(--warn,#ff6b6b);color:var(--warn,#ff6b6b)">Security Kill Switch (Lockdown)</button>
+      </div>
       <div id="sentinel-status" role="status" class="hint"></div>
       <div id="sentinel-list"></div>
+      <h4 style="margin:12px 0 4px">Sentinel Privacy Shield Overview (Redacted)</h4>
+      <div id="sentinel-shield-summary" class="hint">Click "Refresh Privacy Shield" to inspect identity protection, vault status, monitoring coverage, incidents, remote devices, and GitHub hardening.</div>
+      <div id="sentinel-shield-details" class="hint"></div>
+      <h4 style="margin:12px 0 4px">Local GitHub Privacy Findings</h4>
+      <div id="sentinel-github-results" class="hint">No local workspace privacy scan run in this session yet.</div>
+      <h4 style="margin:12px 0 4px">Local MCP Servers</h4>
       <button id="mcp-refresh" type="button">Review MCP servers</button>
       <form id="mcp-add-form">
         <label>MCP server ID<input id="mcp-id" maxlength="40" placeholder="my-local-mcp" required></label>
@@ -2305,19 +2317,104 @@ $('audio-devices-refresh').onclick = async () => {
       : 'Audio device query unavailable (install sounddevice to inspect microphones and speakers).';
   } catch (error) { $('audio-devices-list').textContent = error.message || 'Could not list audio devices.'; }
 };
+function _sentinelBadgeStyle(chk) {
+  const level = chk.verification_level || 'unverified_protection';
+  if (chk.status === 'fail') return 'color:#ff6b6b;font-weight:700';
+  if (chk.status === 'warn') return 'color:#f5b041;font-weight:600';
+  if (chk.status === 'pass' && (level === 'tested_enforcement' || level === 'observed_runtime_state')) {
+    return 'color:#52d68a;font-weight:600';
+  }
+  // Never display green indicators for configured-only or unverified protections.
+  return 'color:#a9b4c4;font-weight:600';
+}
 $('sentinel-refresh').onclick = async () => {
   try {
     const report = await api('/api/security');
     if (report.error) throw new Error(report.error);
     $('sentinel-list').replaceChildren();
-    $('sentinel-status').textContent = `${report.checks.length} defensive checks completed.`;
+    const verifiedCount = (report.checks || []).filter(c => c.status === 'pass' && c.verification_level !== 'configured_policy').length;
+    $('sentinel-status').textContent = `${report.checks.length} security checks completed (${verifiedCount} verified with runtime/enforcement evidence).`;
     for (const chk of report.checks) {
       const row = el('div', 'memory-row');
-      row.appendChild(el('span', '', `[${chk.status.toUpperCase()}] ${chk.label}`));
+      const badge = el('span', '', `[${String(chk.status || 'unknown').toUpperCase().replace(/_/g, ' ')} · ${String(chk.verification_level || 'unverified').replace(/_/g, ' ')}] ${chk.label}`);
+      badge.setAttribute('style', _sentinelBadgeStyle(chk));
+      row.appendChild(badge);
       row.appendChild(el('span', 'hint', chk.detail));
       $('sentinel-list').appendChild(row);
     }
   } catch (error) { $('sentinel-status').textContent = error.message || 'Could not run security audit.'; }
+};
+async function loadSentinelShield() {
+  try {
+    const snap = await api('/api/sentinel-shield');
+    if (snap.error) throw new Error(snap.error);
+    const idp = snap.identity_protection || {};
+    const cov = snap.monitoring_coverage || {};
+    const inc = snap.incident_state || {};
+    const vault = snap.vault_status || {};
+    const rem = snap.remote_devices || {};
+    const cred = snap.credential_security || {};
+    const gh = snap.github_hardening || {};
+    const sc = snap.supply_chain || {};
+    const pendingCount = (snap.pending_approvals || []).filter(a => a.status === 'pending').length;
+    $('sentinel-shield-summary').textContent =
+      `State: ${inc.state || 'NORMAL'} | Monitoring: ${cov.coverage || 'disabled'} (last OK: ${cov.last_successful_check || 'never'}) | ` +
+      `Identities: ${idp.monitored_count || 0} (redacted) | Breaches: ${(snap.recent_breach_findings || []).length} | ` +
+      `Removal requests: ${(snap.removal_requests || []).length} | Vault: ${vault.initialized ? (vault.locked ? 'Locked' : 'Unlocked') : 'Not initialized'} (${(vault.backend || {}).backend || 'none'}) | ` +
+      `Remote devices: ${(rem.devices || []).filter(d => !d.revoked && !d.expired).length} (${rem.enabled ? 'enabled' : 'disabled'}) | Pending approvals: ${pendingCount}`;
+    const box = $('sentinel-shield-details');
+    box.replaceChildren();
+    const sections = [
+      ['Monitoring Coverage & Outages', `${cov.coverage || 'disabled'} · Outages: ${cov.total_outages || 0} · Missed checks: ${cov.total_missed_checks || 0}. ${cov.honesty_notice || ''}`],
+      ['Credential & Session Security', `OS Backend: ${(cred.os_backend || {}).backend || 'none'} (available=${Boolean((cred.os_backend || {}).available)}) · HUD Session TTL: ${cred.session_ttl_seconds || 0}s · Active HUD sessions: ${cred.active_hud_sessions || 0} · Policy hash: ${cred.policy_fingerprint || 'n/a'}`],
+      ['Account & GitHub Hardening', `${(gh.checklist || []).length} hardening controls tracked · Supply-chain checks: ${(sc.checks || []).length} audited · Auto account changes prohibited.`],
+      ['Recent Breach Findings (Redacted)', (snap.recent_breach_findings || []).length ? (snap.recent_breach_findings || []).slice(0, 5).map(b => `${b.source} (${b.breach_date}) [${b.confidence} · ${b.status}]`).join(' | ') : 'No breach findings recorded.'],
+      ['Digital Footprint & Removal Requests', (snap.removal_requests || []).length ? (snap.removal_requests || []).slice(0, 5).map(r => `${r.target_site} (${r.workflow_type}: ${r.status})`).join(' | ') : 'No active removal requests.'],
+      ['Security Incidents & Kill Switch', `Current state: ${inc.state || 'NORMAL'} · Lockdown: ${Boolean((snap.kill_switch || {}).lockdown_active)} · Auto-reset prohibited; owner recovery required.`],
+    ];
+    for (const [heading, detail] of sections) {
+      const row = el('div', 'memory-row');
+      row.appendChild(el('span', '', heading));
+      row.appendChild(el('span', 'hint', detail));
+      box.appendChild(row);
+    }
+  } catch (error) {
+    $('sentinel-shield-summary').textContent = error.message || 'Could not load Sentinel Privacy Shield status.';
+  }
+}
+$('sentinel-shield-refresh').onclick = loadSentinelShield;
+$('sentinel-github-scan').onclick = async () => {
+  try {
+    $('sentinel-github-results').textContent = 'Running local Git privacy scan (zero data transmitted)...';
+    const r = await api('/api/sentinel-shield', { action: 'github_privacy_scan' });
+    if (r.error) throw new Error(r.error);
+    $('sentinel-github-results').textContent =
+      `Scanned ${r.scanned_files} file(s) in ${r.workspace}: ${r.finding_count} finding(s), staged blocked=${Boolean(r.staged_commit_blocked)}, ` +
+      `history findings=${r.history_findings_count || 0}. ${r.gitignore_warning || ''}`;
+  } catch (error) {
+    $('sentinel-github-results').textContent = error.message || 'Could not run GitHub privacy scan.';
+  }
+};
+$('sentinel-vault-lock').onclick = async () => {
+  try {
+    const r = await api('/api/sentinel-shield', { action: 'vault_lock' });
+    if (r.error) throw new Error(r.error);
+    $('sentinel-status').textContent = 'Identity Vault locked.';
+    loadSentinelShield();
+  } catch (error) {
+    $('sentinel-status').textContent = error.message || 'Could not lock Identity Vault.';
+  }
+};
+$('sentinel-kill-switch').onclick = async () => {
+  if (!window.confirm('Activate Sentinel Security Kill Switch (Lockdown, pause external ops, lock vault, revoke pending approvals)?')) return;
+  try {
+    const r = await api('/api/sentinel-shield', { action: 'kill_switch', reason: 'Owner activated HUD Security Kill Switch' });
+    if (r.error) throw new Error(r.error);
+    $('sentinel-status').textContent = `Security Kill Switch active: state=${r.state}. Owner recovery required.`;
+    loadSentinelShield();
+  } catch (error) {
+    $('sentinel-status').textContent = error.message || 'Could not activate Security Kill Switch.';
+  }
 };
 async function loadMcpServers() {
   try {
