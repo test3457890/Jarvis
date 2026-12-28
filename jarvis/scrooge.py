@@ -86,6 +86,7 @@ def init_db(mem) -> None:
     from . import (
         scrooge_accounting,
         scrooge_approvals,
+        scrooge_assets,
         scrooge_audit,
         scrooge_business,
         scrooge_capital,
@@ -93,9 +94,11 @@ def init_db(mem) -> None:
         scrooge_compliance,
         scrooge_contracts,
         scrooge_creative,
+        scrooge_demand,
         scrooge_freelance,
         scrooge_intel_verify,
         scrooge_markets,
+        scrooge_microbusiness,
         scrooge_payment_guard,
         scrooge_products,
         scrooge_reconciliation,
@@ -127,6 +130,9 @@ def init_db(mem) -> None:
     scrooge_time.init_db(mem)
     scrooge_contracts.init_db(mem)
     scrooge_payment_guard.init_db(mem)
+    scrooge_microbusiness.init_db(mem)
+    scrooge_assets.init_db(mem)
+    scrooge_demand.init_db(mem)
 
 
 def create_portfolio(mem, cfg: dict, name: str, starting_cash: float = 10000.0) -> dict[str, Any]:
