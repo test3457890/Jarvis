@@ -63,7 +63,7 @@ PROFILES = {
         ),
         memory_scope="shared",
         max_steps=4,
-        allowed_tools=("search_documents", "search_library", "web_search", "read_source", "check_sources", "calculate"),
+        allowed_tools=("search_documents", "search_library", "search_knowledge", "web_search", "read_source", "check_sources", "calculate"),
         model_role="model",
     ),
     "coder": AgentProfile(

@@ -331,8 +331,9 @@ def remember(ctx, fact):
 @skill("Search long-term memory and past conversations.",
        params={"query": ("string", "What to look for", True)})
 def recall(ctx, query):
-    facts = ctx.memory.recall(query, k=6)
-    diary = ctx.memory.search_diary(query, limit=6)
+    project = ctx.cfg.get("active_project", "")
+    facts = ctx.memory.recall(query, k=6, project=project)
+    diary = ctx.memory.search_diary(query, limit=6, project=project)
     parts = []
     if facts:
         parts.append("Facts: " + " | ".join(facts))
@@ -344,8 +345,33 @@ def recall(ctx, query):
 @skill("Delete remembered facts containing the given words.",
        params={"text": ("string", "Words in the fact to forget", True)})
 def forget(ctx, text):
-    gone = ctx.memory.forget(text)
+    gone = ctx.memory.forget(text, project=ctx.cfg.get("active_project", ""))
     return f"Forgot: {'; '.join(gone)}" if gone else "No matching memory."
+
+
+def _knowledge_index_available():
+    from . import config
+    return (config.APP_DIR / "knowledge.db").is_file()
+
+
+@skill("Search indexed local evidence in the current selected project and explicit collection.",
+       params={"query": ("string", "Specific question or search terms", True),
+               "collection": ("string", "One of wikipedia, technical_docs, cybersecurity, reference_manuals, user_documents", True)},
+       untrusted=True, available=lambda cfg: _knowledge_index_available())
+def search_knowledge(ctx, query, collection):
+    from . import config, knowledge
+    path = config.APP_DIR / "knowledge.db"
+    if not path.is_file():
+        return "No local knowledge index is available. Use the owner-run knowledge index command."
+    library = knowledge.OfflineKnowledgeLibrary(path)
+    try:
+        hits = library.search(query, collection=collection, scope=ctx.cfg.get("active_project", ""), k=4, fenced=False)
+        if not hits:
+            return "No matching evidence in this scope and collection; this does not establish that the source does not exist."
+        return "\n\n".join(f"Source: {h['source']} | SHA-256: {h['sha256']} | indexed: {h['indexed_at']}\n{h['content']}"
+                             for h in hits)
+    finally:
+        library.close()
 
 
 # ---------------------------------------------------------------- notes

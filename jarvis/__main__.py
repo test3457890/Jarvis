@@ -227,13 +227,24 @@ class App:
             if data is not None:
                 action = data.get("action")
                 if action == "create":
-                    created = self.memory.create_conversation(data.get("title"), data.get("project", ""))
+                    scope = self.cfg.get("active_project", "") or ""
+                    if data.get("project", scope) != scope:
+                        raise ValueError("Select the intended project before creating a conversation.")
+                    created = self.memory.create_conversation(data.get("title"), scope)
+                    if self.brain.ctx.pending:
+                        self.brain.confirm_pending(False)
                     self.brain.conversation_id = created["id"]
+                    self.brain._scope_conversation_id = created["id"]
                     self.brain.history = []
                     return {"active": created["id"], "conversations": self.memory.list_conversations()}
                 if action == "switch":
                     cid = str(data.get("id") or "default")[:64]
+                    if self.memory.conversation_project(cid) != (self.cfg.get("active_project", "") or ""):
+                        raise ValueError("Select the conversation's project before opening it.")
+                    if self.brain.ctx.pending:
+                        self.brain.confirm_pending(False)
                     self.brain.conversation_id = cid
+                    self.brain._scope_conversation_id = cid
                     self.brain.history = self.memory.recent_messages(self.cfg.get("history_turns", 12), conversation_id=cid)
                     return {"active": cid, "messages": self.brain.history, "conversations": self.memory.list_conversations()}
                 if action == "rename":
@@ -250,7 +261,7 @@ class App:
                         self.brain.history = self.memory.recent_messages(self.cfg.get("history_turns", 12), conversation_id="default")
                 elif action == "search":
                     q = str(data.get("query") or "").strip()[:300]
-                    return {"matches": self.memory.search_diary(q, limit=15)}
+                    return {"matches": self.memory.search_diary(q, limit=15, project=self.cfg.get('active_project', ''))}
                 else:
                     raise ValueError("Choose create, switch, rename, search, or confirmed delete.")
             return {"active": self.brain.conversation_id, "conversations": self.memory.list_conversations()}
@@ -274,6 +285,7 @@ class App:
                     updated = {**self.cfg, "active_project": name}
                     config.save(updated)
                     self.cfg.update(updated)
+                    self.brain.ensure_conversation_scope(force_project=True)
                     self.emit("toggles", self.state())
                 else:
                     raise ValueError("Choose save, activate, or confirmed delete.")
@@ -2176,6 +2188,10 @@ def text_chat(app):
 
 
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in ("reference", "knowledge"):
+        from . import reference, knowledge
+        return (reference if argv[0] == "reference" else knowledge).cli(argv[1:])
     p = argparse.ArgumentParser(prog="jarvis", description="Offline personal assistant")
     p.add_argument("command", nargs="?", default="run", choices=["run", "doctor", "voice-check", "briefing", "setup", "security-audit", "watchdog"])
     p.add_argument("--text", action="store_true", help="chat in the terminal instead of by voice")
