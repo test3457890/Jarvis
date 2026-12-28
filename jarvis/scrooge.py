@@ -68,6 +68,28 @@ def init_db(mem) -> None:
             """
         )
         mem.db.commit()
+    from . import (
+        scrooge_accounting,
+        scrooge_approvals,
+        scrooge_audit,
+        scrooge_business,
+        scrooge_compliance,
+        scrooge_creative,
+        scrooge_freelance,
+        scrooge_markets,
+        scrooge_products,
+        scrooge_tax,
+    )
+    scrooge_compliance.init_db(mem)
+    scrooge_approvals.init_db(mem)
+    scrooge_audit.init_db(mem)
+    scrooge_accounting.init_db(mem)
+    scrooge_tax.init_db(mem)
+    scrooge_business.init_db(mem)
+    scrooge_markets.init_db(mem)
+    scrooge_freelance.init_db(mem)
+    scrooge_products.init_db(mem)
+    scrooge_creative.init_db(mem)
 
 
 def create_portfolio(mem, cfg: dict, name: str, starting_cash: float = 10000.0) -> dict[str, Any]:
@@ -511,3 +533,147 @@ def scrooge_cashflow(ctx):
 @skill("List upcoming and overdue local recurring bills.",params={})
 def scrooge_upcoming_bills(ctx):
     return str(upcoming_bills(ctx.memory,ctx.cfg))
+
+
+def activate_scrooge_lockdown(mem, cfg: dict[str, Any]) -> dict[str, Any]:
+    """Immediately stop external Scrooge operations, revoke pending approvals, and preserve audit logs."""
+    from . import config as _cfg, scrooge_approvals, scrooge_audit
+    cfg["scrooge_mode"] = "lockdown"
+    cfg["lockdown"] = True
+    _cfg.save(cfg)
+    revoked = scrooge_approvals.revoke_all_pending(mem)
+    scrooge_audit.record_audit(mem, "lockdown_activated", {"revoked_approvals": revoked})
+    return {"lockdown": True, "scrooge_mode": "lockdown", "revoked_approvals": revoked}
+
+
+def execute_supervised_workflow(
+    mem,
+    cfg: dict[str, Any],
+    *,
+    action_type: str,
+    action_description: str,
+    recipient: str,
+    platform: str,
+    approval_id: str,
+    financial_amount: str | float = "0.00",
+    data_shared: str = "none",
+    entity_name: str = "Owner",
+    jurisdiction: str = "US",
+    payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Enforce the 9-step independent compliance, risk, Sentinel, Arbiter, and owner-approval gate."""
+    from . import (
+        scrooge_approvals,
+        scrooge_audit,
+        scrooge_compliance,
+        scrooge_fraud,
+        scrooge_risk,
+        sentinel,
+    )
+    scrooge_risk.check_mode_permission(cfg, requires_network=True, requires_external_action=True)
+    inj = scrooge_risk.scan_untrusted_text(action_description, source=platform)
+    fraud = scrooge_fraud.scan_opportunity_fraud(action_description)
+    comp = scrooge_compliance.evaluate_compliance(
+        action_description=action_description,
+        entity_name=entity_name,
+        jurisdiction=jurisdiction,
+    )
+    risk = scrooge_risk.evaluate_action_risk(
+        action_type=action_type,
+        financial_amount=float(financial_amount or 0),
+        shares_pii=(data_shared != "none"),
+        external_upload=(action_type == "upload_external_file"),
+        fraud_flagged=fraud["flagged"],
+        compliance_passed=comp["passed"],
+        injection_detected=inj["injection_detected"],
+    )
+    if risk["blocked"]:
+        scrooge_audit.record_audit(mem, "workflow_blocked", {"action_type": action_type, "risk": risk})
+        raise PermissionError(f"Blocked by Scrooge Risk/Compliance/Fraud gate: {risk['factors']}")
+    posture = sentinel.audit_posture(cfg)
+    if posture.get("lockdown"):
+        raise PermissionError("Blocked by Sentinel: Lockdown is active.")
+    consumed = scrooge_approvals.consume_approval(
+        mem,
+        cfg,
+        approval_id,
+        action_type=action_type,
+        recipient=recipient,
+        platform=platform,
+        financial_amount=financial_amount,
+        data_shared=data_shared,
+        payload=payload,
+    )
+    scrooge_audit.record_audit(
+        mem,
+        "workflow_executed",
+        {"approval_id": approval_id, "action_type": action_type, "platform": platform},
+    )
+    return {
+        "executed": True,
+        "approval_id": consumed["id"],
+        "action_type": action_type,
+        "platform": platform,
+        "sentinel_checks": len(posture.get("checks", [])),
+        "compliance_version": comp["policy_version"],
+    }
+
+
+def dashboard_state(mem, cfg: dict[str, Any]) -> dict[str, Any]:
+    """Return full Scrooge 2.0 dashboard state, distinguishing real vs simulated/projected data."""
+    domains.check_domain_access(cfg, "finance", write=False)
+    init_db(mem)
+    from . import (
+        scrooge_accounting,
+        scrooge_approvals,
+        scrooge_audit,
+        scrooge_business,
+        scrooge_compliance,
+        scrooge_creative,
+        scrooge_freelance,
+        scrooge_markets,
+        scrooge_products,
+        scrooge_risk,
+    )
+    policy = scrooge_compliance.ensure_policy_file()
+    acc = scrooge_accounting.accounting_summary(mem, cfg)
+    approvals = scrooge_approvals.list_approvals(mem)
+    pending_approvals = [a for a in approvals if a["status"] == "pending"]
+    freelance = scrooge_freelance.list_opportunities(mem, cfg)
+    scam_warnings = [j for j in freelance if j.get("scam_warnings_json") not in ("[]", "", None)]
+    return {
+        "enabled": True,
+        "mode": scrooge_risk.current_mode(cfg),
+        "lockdown": bool(cfg.get("lockdown")),
+        "real_money_execution": False,
+        "policy_version": policy.get("version"),
+        "accounting": acc,
+        "cashflow": cashflow_summary(mem, cfg),
+        "orders": list_orders(mem, cfg),
+        "bills": upcoming_bills(mem, cfg),
+        "goals": list_goals(mem, cfg),
+        "portfolios_simulated": list_portfolios(mem, cfg),
+        "freelance_opportunities": freelance,
+        "digital_products": scrooge_products.list_products(mem, cfg),
+        "creative_staged": scrooge_creative.list_staged_assets(mem, cfg),
+        "projects": scrooge_business.list_projects(mem, cfg),
+        "spending_limits": scrooge_business.get_spending_limits(mem, cfg),
+        "market_allowlist": scrooge_markets.list_market_allowlist(mem, cfg),
+        "pending_approvals": pending_approvals,
+        "scam_warnings_count": len(scam_warnings),
+        "audit_chain": scrooge_audit.verify_audit_chain(mem),
+        "recent_audit": scrooge_audit.list_audit(mem, limit=20),
+    }
+
+
+@skill("Run deterministic Scrooge compliance and sanctions check.", params={"action": ("string", "Action description", True), "entity": ("string", "Entity or counterparty", False), "jurisdiction": ("string", "Jurisdiction code", False)})
+def scrooge_compliance_check(ctx, action, entity="Owner", jurisdiction="US"):
+    domains.check_domain_access(ctx.cfg, "finance", write=False)
+    from . import scrooge_compliance
+    return str(scrooge_compliance.evaluate_compliance(action_description=action, entity_name=entity, jurisdiction=jurisdiction))
+
+
+@skill("Summarize Scrooge 2.0 dashboard status.", params={})
+def scrooge_dashboard(ctx):
+    return str(dashboard_state(ctx.memory, ctx.cfg))
+

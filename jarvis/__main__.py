@@ -345,14 +345,54 @@ class App:
         if not data:
             enabled=bool((self.cfg.get("domain_permissions") or {}).get("finance")) and not self.cfg.get("lockdown")
             if not enabled:return {"enabled":False}
-            return {"enabled":True,"cashflow":scrooge.cashflow_summary(self.memory,self.cfg),"orders":scrooge.list_orders(self.memory,self.cfg),"bills":scrooge.upcoming_bills(self.memory,self.cfg),"goals":scrooge.list_goals(self.memory,self.cfg),"portfolios":scrooge.list_portfolios(self.memory,self.cfg)}
-        actions={name:getattr(scrooge,name) for name in ("record_ledger_entry","list_ledger_entries","delete_ledger_entry","cashflow_summary","export_ledger_csv","import_budget_csv","create_order","update_order_status","list_orders","create_goal","contribute_goal","list_goals","add_bill","mark_bill_paid","list_bills","upcoming_bills","create_portfolio","simulate_trade","portfolio_summary","portfolio_analytics","list_portfolios","add_trade_journal","list_trade_journal","upsert_watchlist","remove_watchlist","list_watchlist","backtest_sma_csv")}
-        domains.check_domain_access(self.cfg,"finance",write=False)
+            dash=scrooge.dashboard_state(self.memory,self.cfg)
+            return {"enabled":True,"cashflow":dash["cashflow"],"orders":dash["orders"],"bills":dash["bills"],"goals":dash["goals"],"portfolios":dash["portfolios_simulated"],"dashboard":dash}
+        actions={name:getattr(scrooge,name) for name in ("record_ledger_entry","list_ledger_entries","delete_ledger_entry","cashflow_summary","export_ledger_csv","import_budget_csv","create_order","update_order_status","list_orders","create_goal","contribute_goal","list_goals","add_bill","mark_bill_paid","list_bills","upcoming_bills","create_portfolio","simulate_trade","portfolio_summary","portfolio_analytics","list_portfolios","add_trade_journal","list_trade_journal","upsert_watchlist","remove_watchlist","list_watchlist","backtest_sma_csv","dashboard_state","activate_scrooge_lockdown","execute_supervised_workflow")}
+        from . import (
+            scrooge_accounting,
+            scrooge_approvals,
+            scrooge_audit,
+            scrooge_business,
+            scrooge_creative,
+            scrooge_freelance,
+            scrooge_markets,
+            scrooge_products,
+            scrooge_risk,
+            scrooge_tax,
+        )
         action=data.get("action")
         args=data.get("args") or {}
         if not isinstance(args,dict):raise ValueError("Arguments must be an object.")
+        if action=="set_mode":
+            domains.check_domain_access(self.cfg,"finance",write=False)
+            mode=scrooge_risk.set_mode(self.cfg,args.get("mode","offline"))
+            config.save(self.cfg)
+            return {"result":{"mode":mode}}
+        if action=="lockdown":
+            return {"result":scrooge.activate_scrooge_lockdown(self.memory,self.cfg)}
+        domains.check_domain_access(self.cfg,"finance",write=False)
         if action=="upcoming_bills" and "today" in args:raise ValueError("Use current date.")
         if action=="calculate_position_size":return scrooge.calculate_position_size(**args)
+        ext_actions={
+            "record_accounting": lambda m, c, **kw: scrooge_accounting.record_entry(m, c, **kw),
+            "accounting_summary": lambda m, c, **kw: scrooge_accounting.accounting_summary(m, c),
+            "export_accounting_csv": lambda m, c, **kw: scrooge_accounting.export_accounting_csv(m, c),
+            "estimate_tax_reserve": lambda m, c, **kw: scrooge_tax.estimate_tax_reserve(m, c, **kw),
+            "list_tax_obligations": lambda m, c, **kw: scrooge_tax.list_tax_obligations(m, c),
+            "set_spending_limit": lambda m, c, **kw: scrooge_business.set_spending_limit(m, c, **kw),
+            "break_even_analysis": lambda m, c, **kw: scrooge_business.break_even_analysis(**kw),
+            "create_project": lambda m, c, **kw: scrooge_business.create_project(m, c, **kw),
+            "check_market_eligibility": lambda m, c, **kw: scrooge_markets.check_market_eligibility(m, c, **kw),
+            "ingest_opportunity": lambda m, c, **kw: scrooge_freelance.ingest_opportunity(m, c, **kw),
+            "prepare_product_draft": lambda m, c, **kw: scrooge_products.prepare_product_draft(m, c, **kw),
+            "create_staged_thumbnail": lambda m, c, **kw: scrooge_creative.create_staged_thumbnail(m, c, **kw),
+            "request_approval": lambda m, c, **kw: scrooge_approvals.request_approval(m, c, **kw),
+            "decide_approval": lambda m, c, **kw: scrooge_approvals.decide_approval(m, c, **kw),
+            "create_checkpoint": lambda m, c, **kw: scrooge_audit.create_checkpoint(m, **kw),
+            "rollback_checkpoint": lambda m, c, **kw: scrooge_audit.rollback_checkpoint(m, **kw),
+        }
+        if action in ext_actions:
+            return {"result":ext_actions[action](self.memory,self.cfg,**args)}
         if action not in actions:raise ValueError("Unknown local finance action.")
         return {"result":actions[action](self.memory,self.cfg,**args)}
 
