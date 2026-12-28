@@ -293,6 +293,10 @@ For a lower-memory machine, start with Draft (512 px). High uses 1024 px and
 more sampling steps. Visual quality and speed depend on the loaded checkpoint and
 your hardware. Check the source and its usage terms before reusing a search result.
 
+## Local shared knowledge and reference
+
+Use the explicit offline CLI to preview and activate an owner-approved local reference checkout, search a selected project knowledge scope, and review manually authored task packets and candidate proposals. See [Shared Knowledge](docs/SharedKnowledge.md). No automatic private-repository fetch or cloud training is performed.
+
 ## Optional online tools
 
 Jarvis starts offline. Run `python -m jarvis setup` from the Jarvis folder to configure the services you want.

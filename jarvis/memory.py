@@ -28,6 +28,8 @@ def redact(text: str) -> str:
 
 
 def _cosine(a, b) -> float:
+    if not isinstance(a, list) or not isinstance(b, list) or len(a) != len(b) or not a or not all(type(x) in (float, int) and math.isfinite(x) for x in a + b):
+        return 0.0
     dot = sum(x * y for x, y in zip(a, b))
     na = math.sqrt(sum(x * x for x in a))
     nb = math.sqrt(sum(y * y for y in b))
@@ -119,6 +121,11 @@ class Memory:
             )
         return {"id": cid, "title": title, "project": project, "created": now, "updated": now, "summary": ""}
 
+    def conversation_project(self, cid: str) -> str | None:
+        with self._lock:
+            row = self.db.execute("SELECT project FROM conversations WHERE id=?", (cid,)).fetchone()
+        return row[0] if row else ("" if cid == "default" else None)
+
     def list_conversations(self, project: str = "") -> list:
         with self._lock:
             if project:
@@ -193,13 +200,13 @@ class Memory:
             res = self.db.execute("DELETE FROM projects WHERE name=?", (name,))
             return res.rowcount == 1
 
-    def search_diary(self, query: str, limit: int = 8) -> list:
+    def search_diary(self, query: str, limit: int = 8, project: str = "") -> list:
         terms = _words(query)
         if not terms:
             return []
         with self._lock:
             rows = self.db.execute(
-                "SELECT ts, role, content FROM messages ORDER BY id DESC LIMIT 3000"
+                "SELECT m.ts, m.role, m.content FROM messages m LEFT JOIN conversations c ON c.id=m.conversation_id WHERE COALESCE(c.project, '')=? ORDER BY m.id DESC LIMIT 3000", (project or "",)
             ).fetchall()
         scored = []
         for ts, role, content in rows:
@@ -235,7 +242,7 @@ class Memory:
             w1 = _words(first["text"])
             cluster = [first]
             for second in facts[i + 1:]:
-                if second["id"] in seen:
+                if second["id"] in seen or second["project"] != first["project"]:
                     continue
                 if first["text"].casefold().strip() == second["text"].casefold().strip():
                     sim = 1.0
@@ -266,7 +273,7 @@ class Memory:
         """Safely import validated, redacted facts from a JSON list."""
         if not isinstance(items, list) or len(items) > 500:
             raise ValueError("Import accepts a list of at most 500 facts.")
-        existing = {text.casefold().strip() for _, text in self.all_facts()}
+        existing = {item["text"].casefold().strip() for item in self.fact_details() if item["project"] == project}
         added = 0
         for item in items:
             raw = item.get("text") if isinstance(item, dict) else item
@@ -317,8 +324,8 @@ class Memory:
             result = self.db.execute("DELETE FROM facts WHERE id=?", (fact_id,))
             return result.rowcount == 1
 
-    def forget(self, query: str) -> list:
-        matches = [(i, t) for i, t in self.all_facts() if query.lower() in t.lower()]
+    def forget(self, query: str, project: str = "") -> list:
+        matches = [(f["id"], f["text"]) for f in self.fact_details() if f["project"] == project and query.lower() in f["text"].lower()]
         with self._lock:
             for i, _ in matches:
                 self.db.execute("DELETE FROM facts WHERE id=?", (i,))
@@ -352,7 +359,7 @@ class Memory:
                     "SELECT text, embedding, project FROM facts WHERE project='' OR project=?", (project,)
                 ).fetchall()
             else:
-                rows = self.db.execute("SELECT text, embedding, project FROM facts").fetchall()
+                rows = self.db.execute("SELECT text, embedding, project FROM facts WHERE project=''").fetchall()
         if not rows:
             return []
         qvec = self.embed(query) if self.embed else None
@@ -362,7 +369,12 @@ class Memory:
             overlap = len(q_words & _words(text))
             kw_score = (overlap / max(1, len(q_words))) * 0.55 if q_words else 0.0
             has_vec = bool(qvec and emb)
-            vec_score = _cosine(qvec, json.loads(emb)) if has_vec else 0.0
+            try:
+                stored = json.loads(emb) if has_vec else None
+                has_vec = has_vec and isinstance(qvec, list) and isinstance(stored, list) and len(qvec) == len(stored) and all(type(x) in (int, float) and math.isfinite(x) for x in qvec + stored)
+            except (TypeError, ValueError):
+                has_vec = False
+            vec_score = _cosine(qvec, stored) if has_vec else 0.0
             score = kw_score + vec_score
             if project and proj == project and score > 0:
                 score += 0.1  # boost facts scoped to the active project
