@@ -73,7 +73,7 @@ def route(text, preference="auto", mode="everyday"):
 
 
 _CONFIDENCE = re.compile(r"^\s*confidence\s*:", re.I | re.M)
-_EVIDENCE_TOOLS = {"web_search", "search_library", "read_source", "check_sources", "search_documents",
+_EVIDENCE_TOOLS = {"web_search", "search_library", "search_knowledge", "read_source", "check_sources", "search_documents",
                    "calculate", "read_code", "search_files"}
 
 

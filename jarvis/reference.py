@@ -415,6 +415,16 @@ def save_candidate(review, approval):
     return path.name
 
 
+def _publish_enabled_notice(scope):
+    from . import reference_notice
+    try:
+        name = reference_notice.after_activation(scope, config.load())
+        if name:
+            print("Opt-in metadata notice written to the local sync folder:", name)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        print("Local activation succeeded; optional notice publication failed:", exc)
+
+
 def cli(argv):
     parser = argparse.ArgumentParser(prog="jarvis reference", description=__doc__)
     commands = parser.add_subparsers(dest="operation", required=True)
@@ -464,13 +474,15 @@ def cli(argv):
         elif args.operation == "rollback":
             rollback(args.scope, args.approve)
             print("Previous local reference snapshot restored.")
+            _publish_enabled_notice(args.scope)
         else:
             snap = build(args.checkout, args.repository, args.revision, args.route, args.scope, args.expires)
             if args.operation == "preview":
                 print(json.dumps(preview(snap), ensure_ascii=False, indent=2))
             else:
                 activate(snap, args.approve)
-                print("Approved local reference activated; no network transfer.")
+                print("Approved local reference activated; no network transfer by Jarvis.")
+                _publish_enabled_notice(args.scope)
         return 0
     except (ReferenceError, OSError, ValueError, TypeError, KeyError, UnicodeError) as exc:
         print(f"Reference operation blocked: {exc}")

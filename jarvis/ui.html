@@ -421,7 +421,7 @@
       <button type="button" data-ws="settings" aria-pressed="false">Settings</button>
     </nav>
     <nav id="command-nav" aria-label="Command Center tools">
-      <button type="button" data-panel="scrooge-panel">Money Mode</button><button type="button" data-panel="pchealth-panel">PC Health</button><button type="button" data-panel="vitals-panel">Vitals</button><button type="button" data-panel="providers-panel">Providers</button>
+      <button type="button" data-panel="scrooge-panel">Money Mode</button><button type="button" data-panel="wellbeing-panel">Wellness &amp; Health</button><button type="button" data-panel="pchealth-panel">PC Health</button><button type="button" data-panel="vitals-panel">Vitals</button><button type="button" data-panel="providers-panel">Providers</button>
       <button type="button" data-panel="audit-ops-panel">Audit &amp; Undo</button><button type="button" data-panel="runs-panel">Runs &amp; Monitors</button>
       <button type="button" data-panel="pro-geo-panel">Pro &amp; Geospatial</button><button type="button" data-panel="planner">Plan</button>
       <button type="button" data-panel="knowledge">Research</button><button type="button" data-panel="workflows">Workflows</button>
@@ -638,6 +638,22 @@
       </select></label>
       <label>Parameters (JSON object) <textarea id="finance-args" rows="4">{}</textarea></label>
       <button id="finance-run" type="button">Run local action</button><pre id="finance-result" role="status"></pre>
+    </details>
+    <details id="wellbeing-panel" name="assistant-tools">
+      <summary>Wellness support &amp; health preparation</summary>
+      <p class="hint">Local self-support cards, not therapy or medical care. No personal details, chat history, model or external service.</p>
+      <label><input type="checkbox" id="wellbeing-consent"> I agree to open one local wellness or health card.</label>
+      <div class="ft-row">
+        <button type="button" data-wellbeing="grounding">Grounding</button>
+        <button type="button" data-wellbeing="overwhelmed">Feeling overwhelmed</button>
+        <button type="button" data-wellbeing="reflection">Private reflection</button>
+      </div>
+      <div class="ft-row">
+        <button type="button" data-wellbeing="appointment">Prepare for a health visit</button>
+        <button type="button" data-wellbeing="questions">Questions for a clinician</button>
+        <button type="button" data-wellbeing="crisis">Get human support now</button>
+      </div>
+      <p id="wellbeing-result" role="status" aria-live="polite" style="white-space:pre-line"></p>
     </details>
     <details id="pchealth-panel" name="assistant-tools"><summary>PC Health</summary>
       <button id="health-refresh" type="button">Refresh measurements</button>
@@ -3167,6 +3183,14 @@ $('vs-cancel').onclick = async () => {
 };
 // Local finance, hardware health, and explicit session recovery.
 function showLocalResult(id,value){ $(id).textContent=JSON.stringify(value,null,2); }
+document.querySelectorAll('[data-wellbeing]').forEach(button=>button.addEventListener('click',async()=>{
+  const consent=$('wellbeing-consent').checked;
+  $('wellbeing-consent').checked=false;
+  try{
+    const result=await api('/api/wellbeing',{card:button.dataset.wellbeing,consent});
+    $('wellbeing-result').textContent=result.text||result.error||'No response received.';
+  }catch(e){$('wellbeing-result').textContent='Card unavailable: '+String(e);}
+}));
 async function refreshFinance(){ showLocalResult('finance-summary',await api('/api/scrooge')); }
 $('finance-refresh').onclick=refreshFinance;
 $('finance-enable').onclick=async()=>{showLocalResult('finance-result',await api('/api/scrooge',{action:'enable'})); await refreshFinance();};
