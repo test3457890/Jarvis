@@ -171,8 +171,13 @@ def test_scrooge_paper_lab(isolated_app):
     cfg,mem,_,_=isolated_app
     cfg["domain_permissions"]={"finance":True}
     pid=scrooge.create_portfolio(mem,cfg,"paper",1000)["id"]
-    scrooge.add_trade_journal(mem,cfg,pid,"token=abc","risk note","outcome")
-    assert "abc" not in str(scrooge.list_trade_journal(mem,cfg,pid))
+    # The synthetic marker cannot accidentally occur in a random hexadecimal record ID.
+    secret = "fixture-secret-redaction-marker"
+    scrooge.add_trade_journal(mem,cfg,pid,"token="+secret,"risk note","outcome")
+    journal = scrooge.list_trade_journal(mem,cfg,pid)
+    assert secret not in str(journal)
+    assert journal[0]["thesis"] == "token=[removed]"
+    assert journal[0]["risk"] == "risk note" and journal[0]["outcome"] == "outcome"
     scrooge.upsert_watchlist(mem,cfg,"TEST",10,15)
     assert scrooge.list_watchlist(mem,cfg)[0]["symbol"]=="TEST"
     scrooge.remove_watchlist(mem,cfg,"TEST")
