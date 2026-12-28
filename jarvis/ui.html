@@ -629,7 +629,8 @@
         <button id="finance-refresh" type="button">Refresh Dashboard</button>
         <button id="scrooge-lockdown" type="button">Stop &amp; Lockdown</button>
         <button id="scrooge-kill-switch" type="button">Financial Kill Switch</button>
-        <label>Mode <select id="scrooge-mode-select">
+        <button id="scrooge-view-toggle" type="button" aria-pressed="false">Advanced View</button>
+        <label>Mode <select id="scrooge-mode-select" aria-label="Scrooge operational mode">
           <option value="offline">Offline Mode</option>
           <option value="research">Research Mode (read-only net)</option>
           <option value="assisted_production">Assisted Production</option>
@@ -637,23 +638,28 @@
         </select></label>
         <button id="scrooge-mode-save" type="button">Set Mode</button>
       </div>
-      <pre id="finance-summary" role="status"></pre>
-      <form id="finance-ledger"><label>Type <select name="kind"><option>income</option><option>expense</option></select></label>
-        <label>Amount <input name="amount" type="number" min="0.01" step="0.01" required></label>
-        <label>Category <input name="category"></label><label>Note <input name="note"></label>
-        <label><input name="recurring" type="checkbox"> Recurring monthly</label><button>Record entry</button></form>
-      <label>Local finance action <select id="finance-action">
-        <option value="create_order">Create order</option><option value="add_bill">Add bill</option><option value="create_goal">Create savings goal</option>
-        <option value="create_portfolio">Create simulated portfolio</option><option value="simulate_trade">Simulate trade</option>
-        <option value="portfolio_analytics">Portfolio analytics</option><option value="export_ledger_csv">Export CSV</option>
-        <option value="import_budget_csv">Import CSV</option><option value="backtest_sma_csv">Backtest CSV</option>
-        <option value="accounting_summary">Accounting summary</option><option value="estimate_tax_reserve">Estimate tax reserve</option>
-        <option value="break_even_analysis">Break-even analysis</option><option value="check_market_eligibility">Check market eligibility</option>
-        <option value="treasury_waterfall">Treasury Guard waterfall</option><option value="run_stress_simulation">Run stress simulation</option>
-        <option value="create_checkpoint">Create recovery checkpoint</option>
-      </select></label>
-      <label>Parameters (JSON object) <textarea id="finance-args" rows="4">{}</textarea></label>
-      <button id="finance-run" type="button">Run local action</button><pre id="finance-result" role="status"></pre>
+      <pre id="finance-summary" role="status" aria-live="polite"></pre>
+      <div id="scrooge-advanced-section" hidden>
+        <form id="finance-ledger"><label>Type <select name="kind"><option>income</option><option>expense</option></select></label>
+          <label>Amount <input name="amount" type="number" min="0.01" step="0.01" required></label>
+          <label>Category <input name="category"></label><label>Note <input name="note"></label>
+          <label><input name="recurring" type="checkbox"> Recurring monthly</label><button>Record entry</button></form>
+        <label>Local finance action <select id="finance-action" aria-label="Local finance action">
+          <option value="create_order">Create order</option><option value="add_bill">Add bill</option><option value="create_goal">Create savings goal</option>
+          <option value="create_portfolio">Create simulated portfolio</option><option value="simulate_trade">Simulate trade</option>
+          <option value="portfolio_analytics">Portfolio analytics</option><option value="export_ledger_csv">Export CSV</option>
+          <option value="import_budget_csv">Import CSV</option><option value="backtest_sma_csv">Backtest CSV</option>
+          <option value="accounting_summary">Accounting summary</option><option value="estimate_tax_reserve">Estimate tax reserve</option>
+          <option value="break_even_analysis">Break-even analysis</option><option value="check_market_eligibility">Check market eligibility</option>
+          <option value="treasury_waterfall">Treasury Guard waterfall</option><option value="run_stress_simulation">Run stress simulation</option>
+          <option value="performance_report">Performance report</option><option value="analyze_savings">Analyze savings</option>
+          <option value="assess_readiness">Assess readiness level</option><option value="run_30_day_simulation">Run 30-day simulation</option>
+          <option value="list_skill_services">List skill services</option><option value="recommend_surplus_allocation">Surplus allocation</option>
+          <option value="create_checkpoint">Create recovery checkpoint</option>
+        </select></label>
+        <label>Parameters (JSON object) <textarea id="finance-args" rows="4">{}</textarea></label>
+        <button id="finance-run" type="button">Run local action</button><pre id="finance-result" role="status" aria-live="polite"></pre>
+      </div>
     </details>
     <details id="wellbeing-panel" name="assistant-tools">
       <summary>Wellness support &amp; health preparation</summary>
@@ -3212,13 +3218,14 @@ $('finance-refresh').onclick=refreshFinance;
 $('finance-enable').onclick=async()=>{showLocalResult('finance-result',await api('/api/scrooge',{action:'enable'})); await refreshFinance();};
 $('finance-disable').onclick=async()=>{await api('/api/scrooge',{action:'disable'}); await refreshFinance();};
 $('finance-ledger').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);showLocalResult('finance-result',await api('/api/scrooge',{action:'record_ledger_entry',args:{kind:f.get('kind'),amount:Number(f.get('amount')),category:f.get('category'),note:f.get('note'),recurring:f.has('recurring')}}));await refreshFinance();};
-const financeExamples={create_order:{name:'',quantity:1,unit_cost:0,sale_price:1},add_bill:{name:'',amount:1,due_day:1},create_goal:{name:'',target:100},create_portfolio:{name:'Paper portfolio',starting_cash:10000},simulate_trade:{portfolio_id:'',symbol:'',side:'BUY',qty:1,price:1},portfolio_analytics:{portfolio_id:''},export_ledger_csv:{},import_budget_csv:{text:'kind,amount,category,month\n'},backtest_sma_csv:{text:'date,close\n',short:5,long:20},accounting_summary:{},estimate_tax_reserve:{reserve_pct:'25.00'},break_even_analysis:{fixed_cost:'100.00',unit_revenue:'25.00',unit_variable_cost:'5.00'},check_market_eligibility:{market_code:'US_EQUITY',jurisdiction:'US',instrument_type:'equity'},treasury_waterfall:{settled_cash:'800.00',protected_principal:'500.00',safety_buffer:'200.00',tax_reserves:'75.00'},run_stress_simulation:{starting_capital_usd:'500.00',crash_shock_pct:20,slippage_bps:25,fee_per_trade_usd:'2.50'},create_checkpoint:{label:'manual'}};
+const financeExamples={create_order:{name:'',quantity:1,unit_cost:0,sale_price:1},add_bill:{name:'',amount:1,due_day:1},create_goal:{name:'',target:100},create_portfolio:{name:'Paper portfolio',starting_cash:10000},simulate_trade:{portfolio_id:'',symbol:'',side:'BUY',qty:1,price:1},portfolio_analytics:{portfolio_id:''},export_ledger_csv:{},import_budget_csv:{text:'kind,amount,category,month\n'},backtest_sma_csv:{text:'date,close\n',short:5,long:20},accounting_summary:{},estimate_tax_reserve:{reserve_pct:'25.00'},break_even_analysis:{fixed_cost:'100.00',unit_revenue:'25.00',unit_variable_cost:'5.00'},check_market_eligibility:{market_code:'US_EQUITY',jurisdiction:'US',instrument_type:'equity'},treasury_waterfall:{settled_cash:'800.00',protected_principal:'500.00',safety_buffer:'200.00',tax_reserves:'75.00'},run_stress_simulation:{starting_capital_usd:'500.00',crash_shock_pct:20,slippage_bps:25,fee_per_trade_usd:'2.50'},performance_report:{period:'monthly'},analyze_savings:{},assess_readiness:{},run_30_day_simulation:{},list_skill_services:{},recommend_surplus_allocation:{settled_cash_usd:'800.00',protected_principal_usd:'500.00',safety_buffer_usd:'200.00',tax_reserves_usd:'75.00'},create_checkpoint:{label:'manual'}};
 $('finance-action').onchange=()=>{$('finance-args').value=JSON.stringify(financeExamples[$('finance-action').value]||{},null,2);};
 $('finance-action').onchange();
 $('finance-run').onclick=async()=>{try{showLocalResult('finance-result',await api('/api/scrooge',{action:$('finance-action').value,args:JSON.parse($('finance-args').value)}));await refreshFinance();}catch(e){$('finance-result').textContent=String(e);}};
 $('scrooge-mode-save').onclick=async()=>{try{showLocalResult('finance-result',await api('/api/scrooge',{action:'set_mode',args:{mode:$('scrooge-mode-select').value}}));await refreshFinance();}catch(e){$('finance-result').textContent=String(e);}};
 $('scrooge-lockdown').onclick=async()=>{try{showLocalResult('finance-result',await api('/api/scrooge',{action:'lockdown'}));await refreshFinance();}catch(e){$('finance-result').textContent=String(e);}};
 $('scrooge-kill-switch').onclick=async()=>{try{showLocalResult('finance-result',await api('/api/scrooge',{action:'financial_kill_switch',args:{reason:'Owner HUD kill switch'}}));await refreshFinance();}catch(e){$('finance-result').textContent=String(e);}};
+$('scrooge-view-toggle').onclick=()=>{const adv=$('scrooge-advanced-section');adv.hidden=!adv.hidden;$('scrooge-view-toggle').setAttribute('aria-pressed',String(!adv.hidden));$('scrooge-view-toggle').textContent=adv.hidden?'Advanced View':'Simple Overview';};
 $('health-refresh').onclick=async()=>showLocalResult('health-result',await api('/api/pc-health'));
 $('health-unload').onclick=async()=>showLocalResult('health-result',await api('/api/pc-health',{action:'unload_vram'}));
 $('health-hygiene').onclick=async()=>showLocalResult('health-result',await api('/api/pc-health',{action:'ssd_hygiene'}));
