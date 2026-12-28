@@ -61,18 +61,18 @@ def test_reference_notice_opt_in_global_only_and_disable(isolated_app, tmp_path)
         reference_notice.enable(sync, "bad", cfg)
     with pytest.raises(PermissionError):
         reference_notice.enable(sync, review["approval_digest"], {**cfg, "lockdown": True})
-    name = reference_notice.enable(sync, review["approval_digest"], cfg)
+    results = reference_notice.enable(sync, review["approval_digest"], cfg)
+    name = results[0]["notice"]
     data = json.loads((sync / name).read_bytes())
     assert set(data) == {"schema_version", "kind", "revision", "version", "expires", "instruction"}
     assert data["revision"] == commit
     assert "Use plain language" not in (sync / name).read_text()
     assert reference_notice.after_activation("finance", cfg) is None
     assert reference_notice.after_activation("", {**cfg, "lockdown": True}) is None
-    assert reference_notice.after_activation("", cfg) == name
+    assert reference_notice.after_activation("", cfg)[0]["notice"] == name
     # An unrelated or malicious synced file cannot overwrite local policy or be overwritten.
     (sync / name).write_text("tampered", encoding="utf-8")
-    with pytest.raises(ValueError):
-        reference_notice.after_activation("", cfg)
+    assert reference_notice.after_activation("", cfg)[0]["local_written"] is False
     assert reference.policy_context("") and (sync / name).read_text() == "tampered"
     reference_notice.disable()
     assert reference_notice.after_activation("", cfg) is None
@@ -114,3 +114,32 @@ def test_cap_prompt_uses_cap_profile(isolated_app):
     brain = Brain(cfg, mem)
     brain.assistant = "cap_ai"
     assert "protect PII" in brain._system_prompt("sample", "")
+
+
+def test_three_provider_folders_independent_delivery(isolated_app, tmp_path):
+    cfg, _, _, _ = isolated_app
+    root, commit = _checkout(tmp_path)
+    reference.activate(snap := reference.build(root, "example/reference", commit, ["writing"], "", _expires()), snap["digest"])
+    folders = [tmp_path / label for label in ("one-drive-test", "google-drive-test", "dropbox-test")]
+    for folder in folders:
+        folder.mkdir()
+    with pytest.raises(ValueError):
+        reference_notice.preview([folders[0], folders[0]])
+    with pytest.raises(ValueError):
+        reference_notice.preview(folders + [tmp_path])
+    digest = reference_notice.preview(folders)["approval_digest"]
+    rows = reference_notice.enable(folders, digest, cfg)
+    assert len(rows) == 3 and all(row["local_written"] for row in rows)
+    assert len({(folder / row["notice"]).read_bytes() for folder, row in zip(folders, rows)}) == 1
+    # A missing cloud folder does not stop publication to the others.
+    (folders[1] / rows[1]["notice"]).unlink()
+    folders[1].rmdir()
+    (root / "writing.md").write_text("New synthetic reference", encoding="utf-8")
+    from test_shared_reference import _git
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "next reference")
+    next_snapshot = reference.build(root, "example/reference", _git(root, "rev-parse", "HEAD"), ["writing"], "", _expires())
+    reference.activate(next_snapshot, next_snapshot["digest"])
+    delivery = reference_notice.after_activation("", cfg)
+    assert [row["local_written"] for row in delivery] == [True, False, True]
+    assert delivery[0]["notice"] == delivery[2]["notice"]

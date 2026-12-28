@@ -418,9 +418,10 @@ def save_candidate(review, approval):
 def _publish_enabled_notice(scope):
     from . import reference_notice
     try:
-        name = reference_notice.after_activation(scope, config.load())
-        if name:
-            print("Opt-in metadata notice written to the local sync folder:", name)
+        results = reference_notice.after_activation(scope, config.load())
+        if results:
+            print("Opt-in local notice publication results (cloud delivery unverified):")
+            print(json.dumps(results, indent=2))
     except (OSError, ValueError, TypeError, KeyError) as exc:
         print("Local activation succeeded; optional notice publication failed:", exc)
 

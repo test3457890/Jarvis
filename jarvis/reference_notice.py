@@ -12,7 +12,8 @@ import tempfile
 
 from . import config, reference
 
-CONSENT_VERSION = 1
+CONSENT_VERSION = 2
+MAX_FOLDERS = 3
 
 
 def _canonical(value):
@@ -50,9 +51,10 @@ def _settings():
     if not path.is_file() or path.stat().st_size > 8192:
         raise ValueError("Invalid sync settings.")
     value = json.loads(path.read_text(encoding="utf-8"))
-    if (not isinstance(value, dict) or set(value) != {"consent_version", "folder"}
+    if (not isinstance(value, dict) or set(value) != {"consent_version", "folders"}
             or type(value["consent_version"]) is not int or value["consent_version"] != CONSENT_VERSION
-            or not isinstance(value["folder"], str)):
+            or not isinstance(value["folders"], list) or not 1 <= len(value["folders"]) <= MAX_FOLDERS
+            or any(not isinstance(folder, str) for folder in value["folders"])):
         raise ValueError("Invalid or outdated sync consent; disable and review again.")
     return value
 
@@ -92,9 +94,20 @@ def _notice():
     }
 
 
-def preview(folder):
-    target = _regular_folder(folder)
-    consent = {"consent_version": CONSENT_VERSION, "folder": str(target)}
+def _folders(folders):
+    if isinstance(folders, (str, Path)):
+        folders = [folders]
+    if not isinstance(folders, (list, tuple)) or not 1 <= len(folders) <= MAX_FOLDERS:
+        raise ValueError("Choose one to three dedicated folders.")
+    targets = [_regular_folder(folder) for folder in folders]
+    for i, target in enumerate(targets):
+        if any(target == other or target in other.parents or other in target.parents for other in targets[:i]):
+            raise ValueError("Sync folders must be distinct and not nested.")
+    return [str(target) for target in targets]
+
+
+def preview(folders):
+    consent = {"consent_version": CONSENT_VERSION, "folders": _folders(folders)}
     notice = _notice()
     return {
         "consent": consent, "notice": notice,
@@ -120,15 +133,30 @@ def _publish(folder, notice):
     return path.name
 
 
-def enable(folder, approval, cfg):
+def _publish_all(folders, notice):
+    results = []
+    # Each folder is independent. An unavailable provider must not stop the others.
+    for folder in folders:
+        try:
+            results.append({"folder": folder, "notice": _publish(folder, notice), "local_written": True})
+        except (OSError, ValueError) as exc:
+            results.append({"folder": folder, "local_written": False, "error": str(exc)})
+    return results
+
+
+def enable(folders, approval, cfg):
     if cfg.get("lockdown"):
         raise PermissionError("Reference publication is blocked during Lockdown.")
-    review = preview(folder)
+    review = preview(folders)
     if approval != review["approval_digest"]:
         raise ValueError("Sync opt-in requires the exact preview digest.")
-    name = _publish(review["consent"]["folder"], review["notice"])
+    results = _publish_all(review["consent"]["folders"], review["notice"])
+    if not all(row["local_written"] for row in results):
+        # Some approved notices may already have been written. Existing consent remains
+        # unchanged until the complete initial publish succeeds.
+        raise ValueError("Initial publication incomplete; consent unchanged. " + json.dumps(results))
     _save_settings(review["consent"])
-    return name
+    return results
 
 
 def after_activation(scope, cfg):
@@ -138,7 +166,7 @@ def after_activation(scope, cfg):
     settings = _settings()
     if settings is None:
         return None
-    return _publish(settings["folder"], _notice())
+    return _publish_all(settings["folders"], _notice())
 
 
 def disable():
@@ -153,7 +181,7 @@ def cli(argv):
     commands = p.add_subparsers(dest="operation", required=True)
     for name in ("preview", "enable"):
         cmd = commands.add_parser(name)
-        cmd.add_argument("--folder", required=True)
+        cmd.add_argument("--folder", required=True, action="append", help="one to three existing dedicated notice folders")
         if name == "enable":
             cmd.add_argument("--approve", required=True)
     commands.add_parser("status")
@@ -163,7 +191,8 @@ def cli(argv):
         if args.operation == "preview":
             print(json.dumps(preview(args.folder), indent=2))
         elif args.operation == "enable":
-            print("Notice written; future global CLI activations publish notices:", enable(args.folder, args.approve, config.load()))
+            print(json.dumps(enable(args.folder, args.approve, config.load()), indent=2))
+            print("Future approved global CLI activations publish notices into the selected folders.")
             print("External desktop sync must be configured separately. No network request was made by Jarvis.")
         elif args.operation == "status":
             settings = _settings()
