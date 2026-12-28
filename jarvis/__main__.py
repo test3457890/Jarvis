@@ -353,12 +353,19 @@ class App:
             scrooge_approvals,
             scrooge_audit,
             scrooge_business,
+            scrooge_capital,
+            scrooge_circuit_breaker,
             scrooge_creative,
             scrooge_freelance,
+            scrooge_intel_verify,
+            scrooge_market_intel,
             scrooge_markets,
             scrooge_products,
+            scrooge_reconciliation,
+            scrooge_recovery,
             scrooge_risk,
             scrooge_tax,
+            scrooge_treasury,
         )
         action=data.get("action")
         args=data.get("args") or {}
@@ -370,6 +377,8 @@ class App:
             return {"result":{"mode":mode}}
         if action=="lockdown":
             return {"result":scrooge.activate_scrooge_lockdown(self.memory,self.cfg)}
+        if action=="financial_kill_switch":
+            return {"result":scrooge_circuit_breaker.trigger_freeze_or_kill(self.memory,self.cfg,state="CRITICAL_LOCKDOWN",reason=str(args.get("reason","Owner financial kill switch")),kill_switch=True)}
         domains.check_domain_access(self.cfg,"finance",write=False)
         if action=="upcoming_bills" and "today" in args:raise ValueError("Use current date.")
         if action=="calculate_position_size":return scrooge.calculate_position_size(**args)
@@ -390,6 +399,14 @@ class App:
             "decide_approval": lambda m, c, **kw: scrooge_approvals.decide_approval(m, c, **kw),
             "create_checkpoint": lambda m, c, **kw: scrooge_audit.create_checkpoint(m, **kw),
             "rollback_checkpoint": lambda m, c, **kw: scrooge_audit.rollback_checkpoint(m, **kw),
+            "treasury_waterfall": lambda m, c, **kw: scrooge_treasury.compute_waterfall(**kw),
+            "record_owner_contribution": lambda m, c, **kw: scrooge_treasury.record_owner_contribution(m, c, **kw),
+            "record_owner_withdrawal": lambda m, c, **kw: scrooge_treasury.record_owner_withdrawal(m, c, **kw),
+            "evaluate_equity_thresholds": lambda m, c, **kw: scrooge_circuit_breaker.evaluate_equity_thresholds(m, c, **kw),
+            "verify_financial_claim": lambda m, c, **kw: scrooge_intel_verify.verify_financial_claim(m, **kw),
+            "reconcile_statement": lambda m, c, **kw: scrooge_reconciliation.reconcile_statement(m, c, **kw),
+            "recover_from_freeze": lambda m, c, **kw: scrooge_recovery.recover_from_freeze(m, c, **kw),
+            "run_stress_simulation": lambda m, c, **kw: scrooge_market_intel.run_stress_simulation(**kw),
         }
         if action in ext_actions:
             return {"result":ext_actions[action](self.memory,self.cfg,**args)}

@@ -73,12 +73,17 @@ def init_db(mem) -> None:
         scrooge_approvals,
         scrooge_audit,
         scrooge_business,
+        scrooge_capital,
+        scrooge_circuit_breaker,
         scrooge_compliance,
         scrooge_creative,
         scrooge_freelance,
+        scrooge_intel_verify,
         scrooge_markets,
         scrooge_products,
+        scrooge_reconciliation,
         scrooge_tax,
+        scrooge_treasury,
     )
     scrooge_compliance.init_db(mem)
     scrooge_approvals.init_db(mem)
@@ -90,6 +95,11 @@ def init_db(mem) -> None:
     scrooge_freelance.init_db(mem)
     scrooge_products.init_db(mem)
     scrooge_creative.init_db(mem)
+    scrooge_treasury.init_db(mem)
+    scrooge_capital.init_db(mem)
+    scrooge_circuit_breaker.init_db(mem)
+    scrooge_intel_verify.init_db(mem)
+    scrooge_reconciliation.init_db(mem)
 
 
 def create_portfolio(mem, cfg: dict, name: str, starting_cash: float = 10000.0) -> dict[str, Any]:
@@ -537,13 +547,16 @@ def scrooge_upcoming_bills(ctx):
 
 def activate_scrooge_lockdown(mem, cfg: dict[str, Any]) -> dict[str, Any]:
     """Immediately stop external Scrooge operations, revoke pending approvals, and preserve audit logs."""
-    from . import config as _cfg, scrooge_approvals, scrooge_audit
+    from . import config as _cfg, scrooge_approvals, scrooge_audit, scrooge_circuit_breaker
     cfg["scrooge_mode"] = "lockdown"
     cfg["lockdown"] = True
     _cfg.save(cfg)
     revoked = scrooge_approvals.revoke_all_pending(mem)
+    cb = scrooge_circuit_breaker.trigger_freeze_or_kill(
+        mem, cfg, state="CRITICAL_LOCKDOWN", reason="Scrooge Lockdown activated", kill_switch=True
+    )
     scrooge_audit.record_audit(mem, "lockdown_activated", {"revoked_approvals": revoked})
-    return {"lockdown": True, "scrooge_mode": "lockdown", "revoked_approvals": revoked}
+    return {"lockdown": True, "scrooge_mode": "lockdown", "revoked_approvals": revoked, "circuit_breaker": cb}
 
 
 def execute_supervised_workflow(
@@ -628,14 +641,18 @@ def dashboard_state(mem, cfg: dict[str, Any]) -> dict[str, Any]:
         scrooge_approvals,
         scrooge_audit,
         scrooge_business,
+        scrooge_capital,
+        scrooge_circuit_breaker,
         scrooge_compliance,
         scrooge_creative,
         scrooge_freelance,
         scrooge_markets,
         scrooge_products,
         scrooge_risk,
+        scrooge_treasury,
     )
     policy = scrooge_compliance.ensure_policy_file()
+    treasury_policy = scrooge_treasury.ensure_treasury_policy()
     acc = scrooge_accounting.accounting_summary(mem, cfg)
     approvals = scrooge_approvals.list_approvals(mem)
     pending_approvals = [a for a in approvals if a["status"] == "pending"]
@@ -663,6 +680,13 @@ def dashboard_state(mem, cfg: dict[str, Any]) -> dict[str, Any]:
         "scam_warnings_count": len(scam_warnings),
         "audit_chain": scrooge_audit.verify_audit_chain(mem),
         "recent_audit": scrooge_audit.list_audit(mem, limit=20),
+        "treasury_guard": {
+            "policy": treasury_policy,
+            "protected_principal_usd": str(scrooge_treasury.protected_principal_total(mem, cfg)),
+            "capital_state": scrooge_capital.get_capital_state(mem, cfg),
+            "circuit_breaker": scrooge_circuit_breaker.get_circuit_state(mem, cfg),
+            "incidents": scrooge_circuit_breaker.list_incidents(mem, cfg),
+        },
     }
 
 
