@@ -329,6 +329,12 @@ class App:
             "injection_flagged": injection,
         }
 
+    def wellbeing_operation(self, data):
+        from . import wellbeing
+        if set(data) != {"card", "consent"} or not isinstance(data["card"], str) or type(data["consent"]) is not bool:
+            raise ValueError("Select a listed card and one-use consent; no personal details.")
+        return {"text": wellbeing.card(self.cfg, data["card"], consent=data["consent"])}
+
     def scrooge_operation(self,data=None):
         if data and data.get("action") in ("enable","disable"):
             if self.cfg.get("lockdown") and data["action"]=="enable":
@@ -2189,6 +2195,10 @@ def text_chat(app):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in ("route", "wellbeing", "reference-sync"):
+        from . import reference_routing, wellbeing, reference_notice
+        return {"route": reference_routing, "wellbeing": wellbeing,
+                "reference-sync": reference_notice}[argv[0]].cli(argv[1:])
     if argv and argv[0] in ("reference", "knowledge"):
         from . import reference, knowledge
         return (reference if argv[0] == "reference" else knowledge).cli(argv[1:])

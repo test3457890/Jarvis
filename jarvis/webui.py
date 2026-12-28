@@ -320,6 +320,11 @@ def serve(app, port: int):
                 operation={"/api/scrooge":app.scrooge_operation,"/api/session":app.session_operation,"/api/pc-health":app.pc_health_operation}[self.path]
                 try:self._json(operation(data))
                 except (ValueError,PermissionError,TypeError) as error:self._json({"error":str(error)},403 if isinstance(error,PermissionError) else 400)
+            elif self.path == "/api/wellbeing":
+                try:
+                    self._json(app.wellbeing_operation(data))
+                except (ValueError, PermissionError, TypeError) as error:
+                    self._json({"error": str(error)}, 403 if isinstance(error, PermissionError) else 400)
             elif self.path == "/api/chat":
                 text = str(data.get("text", "")).strip()[:4000]
                 if not text:

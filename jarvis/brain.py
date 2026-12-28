@@ -315,8 +315,8 @@ class Brain:
                          "focused changes and say how to test them.")
         elif self.assistant == "safety":
             lines.append(agents.PROFILES["safety"].system_guidance)
-        elif self.assistant == "scrooge":
-            lines.append(agents.PROFILES["scrooge"].system_guidance)
+        elif self.assistant in ("scrooge", "cap_ai"):
+            lines.append(agents.PROFILES[self.assistant].system_guidance)
         else:
             lines.append("You are answering as Jarvis. For spelling and grammar, preserve the user's "
                          "meaning and style and return the corrected text. Keep ordinary explanations brief.")
@@ -384,7 +384,17 @@ class Brain:
                 return self._confirm_online_text(command)
             self.tools_used = []
             self.last_trace = None
-            handled_fast, fast_reply, fast_tool = (False, "", None) if self.ctx.pending else fastpath.try_execute(self.ctx, command)
+            profile = agents.PROFILES.get(self.assistant)
+            if self.assistant == "scrooge" and not self.ctx.pending:
+                try:
+                    domains.check_domain_access(self.cfg, "finance", write=False)
+                except PermissionError as exc:
+                    return str(exc)
+            matched = fastpath.match(command)
+            restricted = profile and (not profile.allow_tools or
+                                      (profile.allowed_tools and matched and matched[0] not in profile.allowed_tools))
+            handled_fast, fast_reply, fast_tool = ((False, "", None) if self.ctx.pending or restricted
+                                                   else fastpath.try_execute(self.ctx, command))
             if handled_fast:
                 self.model_used = f"fast-path:{fast_tool}"
                 if fast_tool:
@@ -396,7 +406,8 @@ class Brain:
                                  {"role": "assistant", "content": fast_reply}]
                 self.history = self.history[-2 * self.cfg.get("history_turns", 12):]
                 return fast_reply
-            if self.cfg.get("assistant") == "both" and self.cfg.get("mode") != "talk" and not self.ctx.pending:
+            if (self.cfg.get("assistant") == "both" and self.assistant in ("jarvis", "tuki")
+                    and self.cfg.get("mode") != "talk" and not self.ctx.pending):
                 reply, trace = agents.cooperative_review(self, command, room_context)
                 self.last_trace = trace
                 self.assistant = "tuki"

@@ -145,6 +145,16 @@ def test_real_loopback_policy_boundaries(isolated_app,monkeypatch):
         html=urllib.request.urlopen(base,timeout=5).read().decode()
         token=re.search(r'const KEY = "([^"]+)"',html).group(1)
         auth={"X-Jarvis-Key":token,"Origin":base}
+        assert call("/api/wellbeing",{"card":"grounding","consent":True})[0]==403
+        assert call("/api/wellbeing",{"card":"grounding","consent":False},auth)[0]==403
+        assert call("/api/wellbeing",{"card":"appointment","consent":True},auth)[0]==200
+        assert call("/api/wellbeing",{"card":"appointment","consent":"yes"},auth)[0]==400
+        assert call("/api/wellbeing",{"card":"appointment","consent":True,"text":"unexpected"},auth)[0]==400
+        assert not app.cfg.get("domain_permissions",{}).get("health")
+        app.cfg["lockdown"]=True
+        assert call("/api/wellbeing",{"card":"grounding","consent":True},auth)[0]==403
+        assert "988" in call("/api/wellbeing",{"card":"crisis","consent":False},auth)[1]["text"]
+        app.cfg["lockdown"]=False
         assert call("/api/scrooge",headers=auth)==(200,{"enabled":False})
         assert call("/api/scrooge",{"action":"enable"},auth)[0]==200
         assert call("/api/scrooge",{"action":"record_ledger_entry","args":{"kind":"income","amount":5}},auth)[0]==200

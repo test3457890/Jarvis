@@ -985,6 +985,19 @@ def audit(app, cfg, code, files, url):
             page.screenshot(path=OUT / "nextgen-phase1-vitals.png")
             page.locator("#vitals-panel summary").click()
 
+        @check("Wellness and health cards", "open a non-clinical card with one-use consent", "consent resets, no personal data required")
+        def _():
+            page.locator("#wellbeing-panel summary").click()
+            page.locator("[data-wellbeing='grounding']").click()
+            expect(page.locator("#wellbeing-result")).to_contain_text("one-use consent")
+            page.locator("#wellbeing-consent").check()
+            page.locator("[data-wellbeing='grounding']").click()
+            expect(page.locator("#wellbeing-result")).to_contain_text("Not a therapist")
+            expect(page.locator("#wellbeing-consent")).not_to_be_checked()
+            page.locator("[data-wellbeing='crisis']").click()
+            expect(page.locator("#wellbeing-result")).to_contain_text("988")
+            page.locator("#wellbeing-panel summary").click()
+
         @check("Phase 1 Providers & Privacy", "inspect 9+ providers and toggle privacy mode", "lists Ollama/LM Studio/OpenAI/Groq/NIM and persists privacy_mode")
         def _():
             page.locator("#providers-panel summary").click()

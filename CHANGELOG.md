@@ -2,6 +2,8 @@
 
 ## 2.0.0-rc2 (Development prerelease)
 
+- Unreleased (2026-12-28): deterministic reference route plans, opt-in global revision notice publishing to a local desktop-sync folder, protected assistant fast-path guards and offline non-clinical wellness/health preparation cards via CLI and loopback HUD. No cloud account, external dispatcher, medical record or live financial integration added. See docs/ReferenceRouting.md.
+
 - Unreleased (2026-12-28): explicit offline reference snapshots from independently approved local commits, preview/activation/rollback, scope-aware policy loading, scoped local indexing/search, manually reviewed task packets and untrusted candidate staging, and safer handling of ambiguous dictated confirmations. See docs/SharedKnowledge.md. No new release or cloud connection is configured.
 
 - Unreleased (2026-12-26): added opt-in, offline `jarvis/project_plan.py` workspace (disabled by default) with fictional demo data, structured next-action validation, traversal/injection guards on `source_refs`, expiring staged proposals, single-use manual confirmation, revision rollback, and plain-language `accessible_workflow_review(...)`. Added `tests/test_project_plan_workspace.py`, `docs/Project Planning Workspace.md`, and `docs/AI Handoff Project Planning.md`. Left `jarvis/__init__.py` and `docs/Development Tracker.md` unchanged.

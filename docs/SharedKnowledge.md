@@ -1,6 +1,6 @@
 # Local reference and shared knowledge (development candidate)
 
-Jarvis can explicitly import a small owner-approved reference snapshot from an existing local Git checkout. There is no automatic fetch, background synchronization, cloud model call, training, or private repository dependency. This consumes an independently supplied full commit and checks the local origin, exact regular-file Git objects and manifest routes; the owner must establish the source and revision independently. SHA-256 checks detect changes, not publisher authenticity. A local OS user with access to the data directory can alter stored state; this is not a separate sandbox or encrypted vault.
+Jarvis can explicitly import a small owner-approved reference snapshot from an existing local Git checkout. There is no automatic fetch, background synchronization, cloud model call, training, or private repository dependency. Optional global revision-notice publishing to an existing local sync folder is described in [Local routing, notice synchronization and wellbeing](ReferenceRouting.md); the separate desktop sync client handles transport. This consumes an independently supplied full commit and checks the local origin, exact regular-file Git objects and manifest routes; the owner must establish the source and revision independently. SHA-256 checks detect changes, not publisher authenticity. A local OS user with access to the data directory can alter stored state; this is not a separate sandbox or encrypted vault.
 
 ## Set up a local policy snapshot
 
