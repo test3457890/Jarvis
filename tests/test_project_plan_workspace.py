@@ -88,3 +88,40 @@ def test_source_ref_traversal_and_injection_rejected(isolated_app):
             "rationale": "Test guard.",
             "source_refs": ["docs/Capabilities.md"],
         }])
+
+
+def _actions(title):
+    return [{"title": title, "status": "open", "priority": 1, "rationale": "Synthetic."}]
+
+
+def test_stale_proposal_cannot_overwrite_newer_approved_plan(isolated_app):
+    _, db, _, _ = isolated_app
+    pp.set_enabled(db, True)
+    older = pp.stage_plan_update(db, "Demo", _actions("Older"), now=1000.0)
+    newer = pp.stage_plan_update(db, "Demo", _actions("Newer"), now=1001.0)
+    pp.approve_plan_update(db, newer["proposal_id"], confirmed=True, now=1002.0)
+
+    with pytest.raises(PermissionError, match="changed after"):
+        pp.approve_plan_update(db, older["proposal_id"], confirmed=True, now=1003.0)
+    saved = pp.get_saved_plan(db, "Demo")
+    assert saved["revision"] == 1
+    assert saved["actions"][0]["title"] == "Newer"
+
+
+def test_stale_proposal_detected_when_rollback_reuses_revision(isolated_app):
+    _, db, _, _ = isolated_app
+    pp.set_enabled(db, True)
+
+    def save(title, now):
+        staged = pp.stage_plan_update(db, "Demo", _actions(title), now=now)
+        return pp.approve_plan_update(db, staged["proposal_id"], confirmed=True, now=now)
+
+    save("First", 1000.0)
+    save("Second", 1001.0)
+    stale = pp.stage_plan_update(db, "Demo", _actions("Stale"), now=1002.0)
+    pp.rollback_plan_update(db, "Demo", now=1003.0)
+    assert save("Replacement", 1004.0)["revision"] == 2
+
+    with pytest.raises(PermissionError, match="changed after"):
+        pp.approve_plan_update(db, stale["proposal_id"], confirmed=True, now=1005.0)
+    assert pp.get_saved_plan(db, "Demo")["actions"][0]["title"] == "Replacement"

@@ -47,6 +47,7 @@ def _init_tables(memory) -> None:
                 proposal_id TEXT PRIMARY KEY,
                 project_name TEXT NOT NULL,
                 actions_json TEXT NOT NULL,
+                base_actions_json TEXT NOT NULL,
                 diff_summary TEXT NOT NULL,
                 created_at REAL NOT NULL,
                 expires_at REAL NOT NULL,
@@ -217,9 +218,11 @@ def stage_plan_update(
     with memory._lock:
         memory.db.execute(
             """INSERT INTO project_plan_proposals
-               (proposal_id, project_name, actions_json, diff_summary, created_at, expires_at, used)
-               VALUES (?, ?, ?, ?, ?, ?, 0)""",
-            (proposal_id, name, json.dumps(validated), summary, ts, expires_at),
+               (proposal_id, project_name, actions_json, base_actions_json, diff_summary,
+                created_at, expires_at, used)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 0)""",
+            (proposal_id, name, json.dumps(validated), json.dumps(current["actions"]),
+             summary, ts, expires_at),
         )
         memory.db.commit()
     return {
@@ -248,19 +251,26 @@ def approve_plan_update(
     ts = time.time() if now is None else float(now)
     with memory._lock:
         row = memory.db.execute(
-            """SELECT proposal_id, project_name, actions_json, expires_at, used
+            """SELECT proposal_id, project_name, actions_json, base_actions_json, expires_at, used
                FROM project_plan_proposals WHERE proposal_id=?""",
             (str(proposal_id),),
         ).fetchone()
         if not row:
             raise KeyError("Unknown proposal_id.")
-        _, project_name, actions_json, expires_at, used = row
+        _, project_name, actions_json, base_actions_json, expires_at, used = row
         if used:
             raise PermissionError("Proposal has already been consumed.")
         if ts > float(expires_at):
             raise PermissionError("Proposal expired; stage a new update and review it again.")
 
         prev = _get_saved_row(memory, project_name)
+        # Compare content, not revision numbers: a rollback reuses old numbers.
+        saved_actions = json.loads(prev[2]) if prev else []
+        if saved_actions != json.loads(base_actions_json):
+            raise PermissionError(
+                "The saved plan changed after this proposal was staged; "
+                "stage a new update and review it again."
+            )
         new_revision = (int(prev[1]) + 1) if prev else 1
         if prev:
             memory.db.execute(

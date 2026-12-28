@@ -3,6 +3,7 @@
 ## 2.0.0-rc2 (Development prerelease)
 
 - Unreleased (2026-12-26): added opt-in, offline `jarvis/project_plan.py` workspace (disabled by default) with fictional demo data, structured next-action validation, traversal/injection guards on `source_refs`, expiring staged proposals, single-use manual confirmation, revision rollback, and plain-language `accessible_workflow_review(...)`. Added `tests/test_project_plan_workspace.py`, `docs/Project Planning Workspace.md`, and `docs/AI Handoff Project Planning.md`. Left `jarvis/__init__.py` and `docs/Development Tracker.md` unchanged.
+- Unreleased (2026-12-28): a staged project plan proposal is now refused if the saved plan changed after it was staged, so an older proposal can no longer overwrite a newer approved plan.
 - Added a bounded Intelligence Canvas with generated-response, source-record, measured and machine-observation provenance; opt-in browser retention, reorder, resize, detached snapshots and JSON export.
 - Added explicitly started local camera previews with synthetic dual-camera lifecycle coverage and optional bounded local Tesseract OCR.
 - Committed the verified production HUD bundle, added a build-drift gate and included the modern HUD assets in the versioned source package.
