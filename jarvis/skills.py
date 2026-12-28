@@ -356,7 +356,7 @@ def _knowledge_index_available():
 
 @skill("Search indexed local evidence in the current selected project and explicit collection.",
        params={"query": ("string", "Specific question or search terms", True),
-               "collection": ("string", "One of wikipedia, technical_docs, cybersecurity, reference_manuals, user_documents", True)},
+               "collection": ("string", "One of wikipedia, technical_docs, cybersecurity, reference_manuals, user_documents, collective_memory", True)},
        untrusted=True, available=lambda cfg: _knowledge_index_available())
 def search_knowledge(ctx, query, collection):
     from . import config, knowledge

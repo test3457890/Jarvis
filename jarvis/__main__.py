@@ -2195,6 +2195,9 @@ def text_chat(app):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "collective-memory":
+        from . import collective_memory
+        return collective_memory.cli(argv[1:])
     if argv and argv[0] in ("route", "wellbeing", "reference-sync"):
         from . import reference_routing, wellbeing, reference_notice
         return {"route": reference_routing, "wellbeing": wellbeing,

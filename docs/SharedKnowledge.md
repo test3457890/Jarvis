@@ -39,6 +39,10 @@ python -m jarvis reference candidate proposal.txt --scope PROJECT --approve PREV
 
 Packet output is for local review and manual transfer only. It does not attach memory, retrieved documents, reference contents, or send anything. Redaction is best-effort, not proof that text lacks restricted information. Review it carefully and comply with organizational policy. Candidate staging stores a redacted untrusted proposal in the local candidate inbox; it does not change active policy, train a model, or ingest the proposal into knowledge or memory. Verify the underlying source and separately approve any appropriate local document indexing or reference repository review.
 
+## Collective memory
+
+See [Collective AI memory](CollectiveMemory.md) for reviewed, scoped evidence from multiple AI assistants, deduplication and revocation. This is not automatic access to provider memory, an approved policy import or model training.
+
 ## Limits
 
 This first integration exposes explicit CLI actions and a scoped local search skill, not a new HUD or public MCP/HTTP service. Voice dictation clarification is advisory prompt behavior; risky generic confirmations require an exact, unambiguous affirmative and mixed affirmative replies cancel. Physical-model quality, hardware latency, cross-platform storage behavior and long-term indexing performance need real device tests. Existing mandatory architecture rules remain in force. Do not make the local reference private data public, connect it to a remote service, or add runtime fetching to resolve access problems.
