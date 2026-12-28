@@ -16,7 +16,7 @@ from typing import Callable
 
 from . import documents, secure
 
-COLLECTIONS = ("wikipedia", "technical_docs", "cybersecurity", "reference_manuals", "user_documents")
+COLLECTIONS = ("wikipedia", "technical_docs", "cybersecurity", "reference_manuals", "user_documents", "collective_memory")
 _SUPPORTED_EXTS = {".txt", ".md", ".rst", ".json", ".csv", ".py", ".pdf", ".docx"}
 _CHUNK_CHARS = 1200
 _CHUNK_OVERLAP = 150
@@ -193,10 +193,25 @@ class OfflineKnowledgeLibrary:
         self.db.execute("DELETE FROM knowledge_chunks_v2 WHERE scope=? AND collection=? AND file_path=?", keys)
         self.db.execute("DELETE FROM knowledge_files_v2 WHERE scope=? AND collection=? AND path=?", keys)
 
+    def _check_collective_ready(self, collection, scope):
+        if collection != "collective_memory":
+            return
+        if not scope.strip():
+            raise ValueError("Collective memory requires a named project scope.")
+        parent = self.db_path.parent / "collective-memory"
+        root = parent / hashlib.sha256(scope.encode("utf-8")).hexdigest()
+        if (parent.is_symlink() or root.is_symlink() or not root.is_dir() or
+                getattr(parent, "is_junction", lambda: False)() or
+                getattr(root, "is_junction", lambda: False)() or
+                any((root / marker).exists() or (root / marker).is_symlink()
+                    for marker in (".stale", ".mutation.lock"))):
+            raise ValueError("Collective memory index is unavailable or stale; review and reindex.")
+
     def search(self, query, *, collection="user_documents", scope="", k=5, fenced=True):
         if collection not in COLLECTIONS:
             raise ValueError("Select an explicit knowledge collection.")
         scope = _scope(scope)
+        self._check_collective_ready(collection, scope)
         k = max(1, min(int(k), 20))
         tokens = re.findall(r"[A-Za-z0-9_]+", query or "")
         if not tokens:
@@ -228,6 +243,7 @@ class OfflineKnowledgeLibrary:
                             "score": round(score, 4),
                             "content": f"{secure.UNTRUSTED_NOTE}{content}{secure.UNTRUSTED_END}" if fenced else content})
         results.sort(key=lambda r: (-r["score"], r["id"]))
+        self._check_collective_ready(collection, scope)
         return results[:k]
 
     def stats(self, *, scope=""):
@@ -251,6 +267,9 @@ def cli(argv):
             p.add_argument("--collection", choices=COLLECTIONS, required=True)
             p.add_argument("value")
     args = parser.parse_args(argv)
+    if args.operation == "index" and args.collection == "collective_memory":
+        print("Use the collective-memory review and approval workflow for this reserved collection.")
+        return 1
     if args.operation == "index" and config.load().get("lockdown"):
         print("Knowledge operation blocked: turn off Lockdown before modifying the index.")
         return 1
