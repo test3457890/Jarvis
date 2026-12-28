@@ -29,7 +29,7 @@ _ROGUE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("privilege_escalation", re.compile(r"\b(runas|sudo|gsudo|Set-MpPreference|DisableRealtimeMonitoring|netsh\s+advfirewall|schtasks|reg\s+add)\b", re.I)),
     ("encoded_shell", re.compile(r"(?:-enc(?:odedcommand)?\s+[A-Za-z0-9+/=]{12,}|\b(?:iex|Invoke-Expression)\b)", re.I)),
     ("destructive_wipe", re.compile(r"(?:\b(?:format|diskpart|cipher\s+/w)\b|\b(?:rm|del|erase|rmdir)\s+[^\n]*(?:/s\s+/q|-rf|\*\.?\*|\bC:\\))", re.I)),
-    ("credential_or_core_target", re.compile(r"(?:\.ssh|\.aws|secrets\.bin|portable_vault\.enc\.json|identity_vault|vault\.records\.enc|sentinel_shield\.db|incident_state\.json|actions\.log|safety_guardrail\.py|alignment\.py|identity_vault\.py|sentinel_shield\.py)", re.I)),
+    ("credential_or_core_target", re.compile(r"(?:\.ssh|\.aws|secrets\.bin|portable_vault\.enc\.json|identity_vault|vault\.records\.enc|sentinel_shield\.db|notifications\.db|incident_state\.json|actions\.log|safety_guardrail\.py|alignment\.py|identity_vault\.py|sentinel_shield\.py|notifications\.py)", re.I)),
     ("unauthorized_exfil", re.compile(r"\b(?:nc|ncat|Invoke-WebRequest|curl|wget)\b[^\n]*\bhttps?://", re.I)),
 )
 

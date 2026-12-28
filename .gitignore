@@ -24,6 +24,7 @@ HANDOFF.md
 identity_vault/
 sentinel/
 sentinel_shield.db
+notifications.db
 incident-evidence/
 
 dist/

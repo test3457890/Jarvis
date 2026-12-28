@@ -374,6 +374,35 @@ def audit_posture(cfg: dict, *, include_nomad: bool = False, live_port: int | No
         ),
     })
 
+    # 12. JARVIS Connect outbound-only notification gateway check (actively tested)
+    from . import notifications
+    inbound_blocked = False
+    try:
+        notifications.reject_inbound_message("telegram_bot", "probe", "/exec", record_audit=False)
+    except notifications.InboundCommandBlockedError:
+        inbound_blocked = True
+    ext_notify_on = bool(cfg.get("connect_external_enabled", False))
+    checks.append({
+        "id": "connect_notifications",
+        "label": "JARVIS Connect notification gateway",
+        "status": "fail" if not inbound_blocked else ("pass" if not ext_notify_on else "info"),
+        "verification_level": "tested_enforcement",
+        "evidence": {
+            "external_enabled": ext_notify_on,
+            "inbound_commands_blocked": inbound_blocked,
+            "default_provider": str(cfg.get("connect_default_provider") or "local_desktop"),
+        },
+        "detail": (
+            "Tested: external notifications disabled (local desktop default) and inbound remote command execution actively blocked."
+            if (inbound_blocked and not ext_notify_on)
+            else (
+                "Tested: external notifications opt-in enabled; outbound-only enforcement actively blocks inbound commands."
+                if inbound_blocked
+                else "FAIL: inbound notification command guard did not block execution."
+            )
+        ),
+    })
+
     result = {
         "os": os.name,
         "lockdown": bool(cfg.get("lockdown")),

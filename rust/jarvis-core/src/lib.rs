@@ -106,7 +106,7 @@ pub fn is_sensitive_path(path: &str) -> bool {
         "secrets.bin", "id_rsa", "id_ed25519",
         "/google/chrome/user data", "/microsoft/edge/user data",
         "/.env", ".pem", ".key", ".vault",
-        "identity_vault", "vault.records.enc", "sentinel_shield.db", "incident_state.json",
+        "identity_vault", "vault.records.enc", "sentinel_shield.db", "notifications.db", "incident_state.json",
     ];
     blocked_tokens.iter().any(|tok| lower.contains(tok))
 }

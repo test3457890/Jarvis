@@ -425,7 +425,7 @@
       <button type="button" data-panel="audit-ops-panel">Audit &amp; Undo</button><button type="button" data-panel="runs-panel">Runs &amp; Monitors</button>
       <button type="button" data-panel="pro-geo-panel">Pro &amp; Geospatial</button><button type="button" data-panel="planner">Plan</button>
       <button type="button" data-panel="knowledge">Research</button><button type="button" data-panel="workflows">Workflows</button>
-      <button type="button" data-panel="connections-panel">Connections</button><button type="button" data-panel="sentinel-panel">Sentinel</button>
+      <button type="button" data-panel="connections-panel">Connections</button><button type="button" data-panel="sentinel-panel">Sentinel</button><button type="button" data-panel="notifications-panel">Connect</button>
       <button type="button" data-panel="arbiter-panel">Arbiter</button><button type="button" data-panel="mesh-panel">Mesh &amp; Guardrail</button><button type="button" data-panel="setup-panel">Setup</button>
     </nav>
     <div class="chat-tools">
@@ -863,6 +863,38 @@
       </form>
       <div id="mcp-status" role="status" class="hint"></div>
       <div id="mcp-list" class="hint"></div>
+    </details>
+    <details id="notifications-panel" name="assistant-tools">
+      <summary>JARVIS Connect: Notifications</summary>
+      <p class="hint">Centralized outbound-only notification gateway shared by Sentinel, Scrooge, TUKI, Watchdog, PC Health, JARVIS, and Arbiter. Defaults to local desktop notifications; paid budgets default to $0.00; incoming commands are blocked.</p>
+      <div class="memory-actions" style="margin-bottom:8px;flex-wrap:wrap;gap:6px">
+        <button id="connect-refresh" type="button">Refresh Connect status</button>
+        <button id="connect-send-test" type="button">Send manually approved test</button>
+        <button id="connect-disable-all" type="button" style="border-color:var(--warn,#ff6b6b);color:var(--warn,#ff6b6b)">Disable all external notifications</button>
+      </div>
+      <div id="connect-status" role="status" class="hint"></div>
+      <h4 style="margin:10px 0 4px">Notification Providers (Payment, Auth &amp; Live-Verification Status)</h4>
+      <div id="connect-providers-list" class="hint"></div>
+      <h4 style="margin:10px 0 4px">Verified Recipients &amp; Revocation</h4>
+      <form id="connect-recipient-form" style="margin-bottom:6px">
+        <label>Provider <select id="connect-rcpt-provider"><option value="local_desktop">Local desktop</option><option value="telegram_bot">Telegram Bot API</option><option value="ntfy_authenticated">Authenticated ntfy</option><option value="approved_email">Approved Email (SMTP)</option><option value="whatsapp_cloud">WhatsApp Business Cloud API (Paid)</option><option value="authorized_sms">Authorized SMS / Twilio (Paid)</option></select></label>
+        <label>Label<input id="connect-rcpt-label" maxlength="60" placeholder="Owner phone or email" required></label>
+        <label>Private destination<input id="connect-rcpt-dest" maxlength="200" placeholder="+15550109999, chat_id, email, or https://ntfy.example/private-topic" required></label>
+        <button type="submit">Register owner-approved recipient</button>
+      </form>
+      <div id="connect-recipients-list" class="hint"></div>
+      <h4 style="margin:10px 0 4px">Assistant Notification Permissions</h4>
+      <div id="connect-assistants-list" class="hint"></div>
+      <h4 style="margin:10px 0 4px">Quiet Hours</h4>
+      <form id="connect-quiet-form" style="margin-bottom:6px">
+        <label><input id="connect-quiet-enabled" type="checkbox"> Enable quiet hours</label>
+        <label>Start hour (0-23)<input id="connect-quiet-start" type="number" min="0" max="23" value="22"></label>
+        <label>End hour (0-23)<input id="connect-quiet-end" type="number" min="0" max="23" value="7"></label>
+        <label><input id="connect-quiet-critical" type="checkbox" checked> Allow Critical alerts during quiet hours</label>
+        <button type="submit">Save quiet hours</button>
+      </form>
+      <h4 style="margin:10px 0 4px">Delivery History (Queued / Accepted / Delivered / Failed / Unverified)</h4>
+      <div id="connect-history-list" class="hint"></div>
     </details>
     <details id="arbiter-panel" name="assistant-tools">
       <summary>Arbiter hub, Opensky &amp; Video Connector</summary>
@@ -2415,6 +2447,151 @@ $('sentinel-kill-switch').onclick = async () => {
   } catch (error) {
     $('sentinel-status').textContent = error.message || 'Could not activate Security Kill Switch.';
   }
+};
+async function loadConnectNotifications() {
+  try {
+    const st = await api('/api/notifications');
+    if (st.error) throw new Error(st.error);
+    $('connect-status').textContent =
+      `Default: ${st.default_provider} | External: ${st.external_enabled ? 'enabled' : 'disabled'} | ` +
+      `Outbound-only (inbound commands blocked) | Offline: ${Boolean(st.offline_mode)} | Lockdown: ${Boolean(st.lockdown)}. ${st.honesty_notice || ''}`;
+    $('connect-quiet-enabled').checked = Boolean(st.quiet_hours_enabled);
+    if (Array.isArray(st.quiet_hours) && st.quiet_hours.length === 2) {
+      $('connect-quiet-start').value = String(st.quiet_hours[0]);
+      $('connect-quiet-end').value = String(st.quiet_hours[1]);
+    }
+    $('connect-quiet-critical').checked = Boolean(st.quiet_hours_allow_critical);
+
+    const pBox = $('connect-providers-list');
+    pBox.replaceChildren();
+    for (const p of st.providers || []) {
+      const row = el('div', 'memory-row');
+      const flags = [
+        p.requires_payment ? `Paid (budget $${Number(p.monthly_budget_usd || 0).toFixed(2)}, spent $${Number(p.spent_this_month_usd || 0).toFixed(4)})` : 'No per-msg fee',
+        p.requires_api_token ? 'API token' : 'No token',
+        p.requires_business_account ? 'Business account' : '',
+        p.requires_hosted_service ? 'Hosted service' : 'Local',
+        p.live_test_verified ? 'LIVE VERIFIED' : 'UNVERIFIED',
+      ].filter(Boolean).join(' · ');
+      row.appendChild(el('span', '', `${p.name} [${p.enabled ? 'Enabled' : 'Disabled'}]`));
+      row.appendChild(el('span', 'hint', `${flags}. ${p.pricing_note || ''}`));
+      if (p.external) {
+        const btn = el('button', '', p.enabled ? 'Disable' : 'Enable');
+        btn.type = 'button';
+        btn.onclick = async () => {
+          const r = await api('/api/notifications', { action: 'configure_provider', provider: p.id, enabled: !p.enabled });
+          if (r.error) $('connect-status').textContent = r.error; else loadConnectNotifications();
+        };
+        row.appendChild(btn);
+      }
+      pBox.appendChild(row);
+    }
+
+    const rBox = $('connect-recipients-list');
+    rBox.replaceChildren();
+    const rcpts = st.recipients || [];
+    if (!rcpts.length) {
+      rBox.textContent = 'No external recipients registered. Local desktop notifications remain active.';
+    } else {
+      for (const rc of rcpts) {
+        const row = el('div', 'memory-row');
+        const stateTag = rc.revoked ? 'REVOKED' : (rc.verified ? (rc.live_test_succeeded ? 'VERIFIED · TESTED' : 'VERIFIED · UNTESTED') : 'UNVERIFIED');
+        row.appendChild(el('span', '', `${rc.label} (${rc.provider}) · ${rc.masked_destination} [${stateTag}]`));
+        if (!rc.revoked) {
+          const revBtn = el('button', '', 'Revoke');
+          revBtn.type = 'button';
+          revBtn.onclick = async () => {
+            const r = await api('/api/notifications', { action: 'revoke_recipient', recipient_id: rc.id });
+            if (r.error) $('connect-status').textContent = r.error; else loadConnectNotifications();
+          };
+          row.appendChild(revBtn);
+        }
+        rBox.appendChild(row);
+      }
+    }
+
+    const aBox = $('connect-assistants-list');
+    aBox.replaceChildren();
+    for (const asst of st.assistants || []) {
+      const row = el('div', 'memory-row');
+      row.appendChild(el('span', '', `${asst.id.toUpperCase()} (${asst.enabled ? 'Allowed' : 'Muted'})`));
+      row.appendChild(el('span', 'hint', asst.scope));
+      const toggleBtn = el('button', '', asst.enabled ? 'Mute' : 'Allow');
+      toggleBtn.type = 'button';
+      toggleBtn.onclick = async () => {
+        const r = await api('/api/notifications', { action: 'configure_assistant', assistant: asst.id, enabled: !asst.enabled });
+        if (r.error) $('connect-status').textContent = r.error; else loadConnectNotifications();
+      };
+      row.appendChild(toggleBtn);
+      aBox.appendChild(row);
+    }
+
+    const hBox = $('connect-history-list');
+    hBox.replaceChildren();
+    const hist = st.history || [];
+    if (!hist.length) {
+      hBox.textContent = 'No notifications recorded yet.';
+    } else {
+      for (const h of hist.slice(0, 15)) {
+        const row = el('div', 'memory-row');
+        row.appendChild(el('span', '', `[${String(h.status || 'unverified').toUpperCase()}] ${h.assistant} · ${h.provider} · ${h.priority}`));
+        row.appendChild(el('span', 'hint', `${h.ts} · ${h.title} (${h.detail})`));
+        hBox.appendChild(row);
+      }
+    }
+  } catch (error) {
+    $('connect-status').textContent = error.message || 'Could not load JARVIS Connect status.';
+  }
+}
+$('connect-refresh').onclick = loadConnectNotifications;
+$('connect-disable-all').onclick = async () => {
+  if (!window.confirm('Disable all external notifications and revert to local desktop notifications only?')) return;
+  try {
+    const r = await api('/api/notifications', { action: 'disable_all_external' });
+    if (r.error) throw new Error(r.error);
+    $('connect-status').textContent = 'All external notifications disabled.';
+    loadConnectNotifications();
+  } catch (error) { $('connect-status').textContent = error.message || 'Failed to disable external notifications.'; }
+};
+$('connect-send-test').onclick = async () => {
+  if (!window.confirm('Send a manually approved test notification via the active default provider?')) return;
+  try {
+    const r = await api('/api/notifications', { action: 'send_test', manual_approval: true, provider: 'local_desktop' });
+    if (r.error) throw new Error(r.error);
+    $('connect-status').textContent = `Test notification status: ${r.status} (${r.detail})`;
+    loadConnectNotifications();
+  } catch (error) { $('connect-status').textContent = error.message || 'Test notification failed.'; }
+};
+$('connect-recipient-form').onsubmit = async (ev) => {
+  ev.preventDefault();
+  try {
+    const r = await api('/api/notifications', {
+      action: 'register_recipient',
+      provider: $('connect-rcpt-provider').value,
+      label: $('connect-rcpt-label').value,
+      destination: $('connect-rcpt-dest').value,
+      owner_approved: true,
+    });
+    if (r.error) throw new Error(r.error);
+    $('connect-status').textContent = `Recipient registered (unverified). Verification code: ${r.verification_code}`;
+    $('connect-recipient-form').reset();
+    loadConnectNotifications();
+  } catch (error) { $('connect-status').textContent = error.message || 'Could not register recipient.'; }
+};
+$('connect-quiet-form').onsubmit = async (ev) => {
+  ev.preventDefault();
+  try {
+    const r = await api('/api/notifications', {
+      action: 'configure_quiet_hours',
+      enabled: $('connect-quiet-enabled').checked,
+      start_hour: Number($('connect-quiet-start').value),
+      end_hour: Number($('connect-quiet-end').value),
+      allow_critical: $('connect-quiet-critical').checked,
+    });
+    if (r.error) throw new Error(r.error);
+    $('connect-status').textContent = 'Quiet hours saved.';
+    loadConnectNotifications();
+  } catch (error) { $('connect-status').textContent = error.message || 'Could not save quiet hours.'; }
 };
 async function loadMcpServers() {
   try {

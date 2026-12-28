@@ -58,6 +58,7 @@ class App:
         self._session_manager = None
         self._identity_vault = None
         self._sentinel_shield = None
+        self._notifications = None
         self._watchdog_stop = threading.Event()
         self._watchdog_thread = None
         self._stream_spoken = 0
@@ -609,6 +610,11 @@ class App:
         if self._sentinel_shield is not None:
             try:
                 self._sentinel_shield.close()
+            except Exception:
+                pass
+        if self._notifications is not None:
+            try:
+                self._notifications.close()
             except Exception:
                 pass
         self.session.mark_clean_shutdown(self.session.stop_path.exists())
@@ -1614,6 +1620,124 @@ class App:
                 actor="owner",
             )
         raise ValueError("Unsupported sentinel-shield action.")
+
+    def _get_notifications(self):
+        from . import notifications
+        if self._notifications is None:
+            self._notifications = notifications.NotificationGateway(
+                local_sink=lambda payload: self.emit("notification", payload),
+            )
+        return self._notifications
+
+    def dispatch_notification(self, assistant: str, priority: str, title: str, body: str, *, provider: str | None = None, recipient_id: str | None = None):
+        """Shared assistant entry point into JARVIS Connect notifications."""
+        gw = self._get_notifications()
+        return gw.send_notification(
+            self.cfg,
+            assistant=assistant,
+            priority=priority,
+            title=title,
+            body=body,
+            provider=provider,
+            recipient_id=recipient_id,
+        )
+
+    def notifications_operation(self, data=None):
+        """JARVIS Connect: centralized remote notification gateway settings & delivery controls."""
+        from . import notifications
+        gw = self._get_notifications()
+        if data is None:
+            return gw.dashboard_state(self.cfg)
+
+        action = str(data.get("action") or "").strip().lower()
+        if action == "disable_all_external":
+            return gw.disable_all_external(self.cfg)
+        if action == "configure_provider":
+            if self.cfg.get("lockdown"):
+                raise PermissionError("Cannot change notification provider settings while Lockdown is active.")
+            prov = str(data.get("provider") or "").strip().lower()
+            if prov not in notifications.PROVIDER_CATALOG:
+                raise ValueError(f"Unknown notification provider '{prov}'.")
+            enabled = bool(data.get("enabled", False))
+            if prov != "local_desktop":
+                provs = dict(self.cfg.get("connect_enabled_providers") or {})
+                provs[prov] = enabled
+                self.cfg["connect_enabled_providers"] = provs
+                if enabled:
+                    self.cfg["connect_external_enabled"] = True
+                if "monthly_budget_usd" in data and notifications.PROVIDER_CATALOG[prov]["requires_payment"]:
+                    bud = max(0.0, min(float(data.get("monthly_budget_usd") or 0.0), 500.0))
+                    budgets = dict(self.cfg.get("connect_monthly_budget_usd") or {})
+                    budgets[prov] = bud
+                    self.cfg["connect_monthly_budget_usd"] = budgets
+                if prov == "ntfy_authenticated" and data.get("ntfy_server_url"):
+                    self.cfg["connect_ntfy_server_url"] = str(data.get("ntfy_server_url")).strip()[:200]
+            if data.get("set_default"):
+                self.cfg["connect_default_provider"] = prov
+            config.save(self.cfg)
+            return gw.dashboard_state(self.cfg)
+        if action == "configure_assistant":
+            if self.cfg.get("lockdown"):
+                raise PermissionError("Cannot change assistant notification permissions while Lockdown is active.")
+            asst = str(data.get("assistant") or "").strip().lower()
+            if asst not in notifications.ASSISTANTS:
+                raise ValueError(f"Unknown assistant '{asst}'.")
+            amap = dict(self.cfg.get("connect_enabled_assistants") or {})
+            amap[asst] = bool(data.get("enabled", True))
+            self.cfg["connect_enabled_assistants"] = amap
+            config.save(self.cfg)
+            return gw.dashboard_state(self.cfg)
+        if action == "configure_quiet_hours":
+            if self.cfg.get("lockdown"):
+                raise PermissionError("Cannot change quiet hours while Lockdown is active.")
+            self.cfg["connect_quiet_hours_enabled"] = bool(data.get("enabled", False))
+            start_h = int(data.get("start_hour", 22)) % 24
+            end_h = int(data.get("end_hour", 7)) % 24
+            self.cfg["connect_quiet_hours"] = [start_h, end_h]
+            if "allow_critical" in data:
+                self.cfg["connect_quiet_hours_allow_critical"] = bool(data.get("allow_critical"))
+            config.save(self.cfg)
+            return gw.dashboard_state(self.cfg)
+        if action == "register_recipient":
+            return gw.register_recipient(
+                self.cfg,
+                provider=str(data.get("provider") or ""),
+                label=str(data.get("label") or ""),
+                destination=str(data.get("destination") or ""),
+                owner_approved=bool(data.get("owner_approved", False)),
+                metadata=data.get("metadata") if isinstance(data.get("metadata"), dict) else None,
+            )
+        if action == "verify_recipient":
+            return gw.verify_recipient(
+                self.cfg,
+                str(data.get("recipient_id") or ""),
+                str(data.get("code") or ""),
+            )
+        if action == "revoke_recipient":
+            return {"revoked": gw.revoke_recipient(str(data.get("recipient_id") or ""))}
+        if action == "send_test":
+            return gw.send_notification(
+                self.cfg,
+                assistant=str(data.get("assistant") or "jarvis"),
+                priority=str(data.get("priority") or "normal"),
+                title=str(data.get("title") or "JARVIS Connect Test Notification"),
+                body=str(data.get("body") or "Manually approved test alert from JARVIS Connect."),
+                provider=str(data.get("provider") or "local_desktop"),
+                recipient_id=data.get("recipient_id"),
+                is_test=True,
+                manual_approval=bool(data.get("manual_approval", False)),
+            )
+        if action == "send":
+            return gw.send_notification(
+                self.cfg,
+                assistant=str(data.get("assistant") or "jarvis"),
+                priority=str(data.get("priority") or "normal"),
+                title=str(data.get("title") or ""),
+                body=str(data.get("body") or ""),
+                provider=data.get("provider"),
+                recipient_id=data.get("recipient_id"),
+            )
+        raise ValueError("Unsupported notifications action.")
 
     def containers_operation(self, data=None):
         """Hardened Container & Isolated Execution Manager (Phase 7)."""

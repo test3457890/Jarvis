@@ -127,6 +127,19 @@ def allowed_endpoints(cfg: dict) -> set[tuple[str, str, int]]:
                 secure.has_secret("sentinel_github_security_alerts_key") or secure.has_secret("github_upload_token")
             ):
                 allowed.add(("https", "api.github.com", 443))
+        # JARVIS Connect outbound-only notification providers: disabled unless explicitly enabled, Lockdown off, and credentials stored
+        if cfg.get("connect_external_enabled") and not cfg.get("lockdown"):
+            cprov = cfg.get("connect_enabled_providers") or {}
+            if cprov.get("whatsapp_cloud") and secure.has_secret("whatsapp_cloud_token"):
+                allowed.add(("https", "graph.facebook.com", 443))
+            if cprov.get("telegram_bot") and secure.has_secret("telegram_bot_token"):
+                allowed.add(("https", "api.telegram.org", 443))
+            if cprov.get("authorized_sms") and secure.has_secret("twilio_auth_token"):
+                allowed.add(("https", "api.twilio.com", 443))
+            if cprov.get("ntfy_authenticated") and secure.has_secret("ntfy_access_token"):
+                ntfy_ep = _parse_endpoint(cfg.get("connect_ntfy_server_url") or "")
+                if ntfy_ep and ntfy_ep[0] == "https":
+                    allowed.add(ntfy_ep)
         # Cloud inference endpoints are excluded by the mandatory US open-weight policy.
 
     return allowed

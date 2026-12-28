@@ -354,6 +354,8 @@ def serve(app, port: int):
                 self._json(app.sentinel_ops_operation())
             elif self.path == "/api/sentinel-shield":
                 self._json(app.sentinel_shield_operation())
+            elif self.path == "/api/notifications":
+                self._json(app.notifications_operation())
             elif self.path == "/api/containers":
                 self._json(app.containers_operation())
             elif self.path == "/api/coop-agents":
@@ -511,7 +513,7 @@ def serve(app, port: int):
             elif self.path in ("/api/mcp", "/api/conversations", "/api/projects", "/api/feeds", "/api/documents/preview",
                                "/api/providers", "/api/tools/dry-run", "/api/bgtasks", "/api/monitors", "/api/macros", "/api/daily-summary",
                                "/api/pro", "/api/companion", "/api/geospatial", "/api/voice-studio",
-                               "/api/uia", "/api/smarthome", "/api/vision/ocr", "/api/sentinel-ops", "/api/sentinel-shield", "/api/containers",
+                               "/api/uia", "/api/smarthome", "/api/vision/ocr", "/api/sentinel-ops", "/api/sentinel-shield", "/api/notifications", "/api/containers",
                                "/api/coop-agents", "/api/office", "/api/catalogue", "/api/arbiter",
                                "/api/guardrail", "/api/bargein", "/api/mesh"):
                 try:
@@ -536,6 +538,7 @@ def serve(app, port: int):
                         "/api/vision/ocr": app.vision_ocr_operation,
                         "/api/sentinel-ops": app.sentinel_ops_operation,
                         "/api/sentinel-shield": app.sentinel_shield_operation,
+                        "/api/notifications": app.notifications_operation,
                         "/api/containers": app.containers_operation,
                         "/api/coop-agents": app.coop_agents_operation,
                         "/api/office": app.office_operation,
