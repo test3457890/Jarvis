@@ -80,6 +80,18 @@ def test_signing_out_every_page_also_stops_reloads_tickets_and_the_event_stream(
     assert state(hud, page_key(hud, hud.open_url())) == 200
 
 
+def test_event_stream_listens_before_it_says_it_is_ready(hud, monkeypatch):
+    key, order = page_key(hud, hud.open_url()), []
+    subscribe, end = hud.app.bus.subscribe, webui.BaseHTTPRequestHandler.end_headers
+    monkeypatch.setattr(hud.app.bus, "subscribe", lambda: (order.append("listen"), subscribe())[1])
+    monkeypatch.setattr(webui.BaseHTTPRequestHandler, "end_headers", lambda self: (order.append("ready"), end(self))[1])
+    stream = http.client.HTTPConnection("127.0.0.1", hud.port, timeout=5)
+    stream.request("GET", f"/api/events?key={key}")
+    stream.getresponse()
+    stream.close()
+    assert order == ["listen", "ready"]
+
+
 def test_only_this_account_can_ask_for_a_ticket(hud):
     saved = hud_access._key_path()
     if os.name != "nt":

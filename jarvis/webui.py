@@ -259,20 +259,20 @@ def serve(app, port: int):
                 key = self.path.partition("key=")[2]
                 if not sessions.validate(key):
                     return self._refuse()
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream")
-                self.send_header("Cache-Control", "no-cache")
-                self.end_headers()
-                q = bus.subscribe()
+                q = bus.subscribe()  # Before the headers, so a connected page misses no event.
                 try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.end_headers()
                     while True:
                         try:
-                            ev = q.get(timeout=15)
-                            if not sessions.validate(key):  # Signed out or expired since the page connected.
-                                break
-                            self.wfile.write(f"data: {json.dumps(ev)}\n\n".encode())
+                            line = f"data: {json.dumps(q.get(timeout=15))}\n\n"
                         except queue.Empty:
-                            self.wfile.write(b": ping\n\n")
+                            line = ": ping\n\n"
+                        if not sessions.validate(key):  # Signed out or expired since the page connected.
+                            break
+                        self.wfile.write(line.encode())
                         self.wfile.flush()
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     pass
