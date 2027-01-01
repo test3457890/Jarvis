@@ -1,12 +1,17 @@
 """Scrooge 30-Day Simulation Environment & Optional Real-Time Paper-Only Trial."""
 from __future__ import annotations
 
+import contextlib
+import sqlite3
+import threading
+
 import datetime as dt
 from decimal import Decimal
 from typing import Any
 
 from . import (
     domains,
+    owner_auth,
     scrooge_accounting,
     scrooge_audit,
     scrooge_capital,
@@ -19,9 +24,25 @@ from . import (
 )
 
 
+class _Sandbox:
+    """A temporary in-memory database, so that fictional money never enters the real records."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.db = sqlite3.connect(":memory:", check_same_thread=False)
+
+
 def run_30_day_simulation(mem, cfg: dict[str, Any]) -> dict[str, Any]:
     """Run an accelerated 30-day fictional stress simulation verifying principal protection."""
     domains.check_domain_access(cfg, "finance", write=False)
+    sandbox = _Sandbox()
+    try:
+        return _simulate(sandbox, cfg)
+    finally:
+        sandbox.db.close()
+
+
+def _simulate(mem, cfg: dict[str, Any]) -> dict[str, Any]:
     events: list[dict[str, Any]] = []
 
     # Day 1: Initial $500 contribution (fictional simulation)
@@ -29,7 +50,7 @@ def run_30_day_simulation(mem, cfg: dict[str, Any]) -> dict[str, Any]:
         mem, cfg, tx_id="sim30-dep-1", amount_usd="500.00", source="sim_checking",
         owner_identity="Brett (Simulated)", account_location="Sim Bank",
     )
-    scrooge_capital.update_protected_floor(mem, cfg, protected_principal_usd="500.00", owner_authorized=True)
+    scrooge_capital.update_protected_floor(mem, cfg, protected_principal_usd="500.00")
     events.append({"day": 1, "event": "initial_contribution", "principal_usd": "500.00"})
 
     # Day 5: Growth to $800 ($300 realized profit), lock $200 buffer
@@ -81,14 +102,16 @@ def run_30_day_simulation(mem, cfg: dict[str, Any]) -> dict[str, Any]:
     # Day 25: Unauthorized permission change blocked
     perm_blocked = False
     try:
-        scrooge_compliance.update_compliance_policy({"deny_by_default": False}, caller="scrooge", owner_authorized=False)
-    except scrooge_compliance.ComplianceBlockedError:
+        scrooge_compliance.update_compliance_policy({"deny_by_default": False})
+    except PermissionError:
         perm_blocked = True
     events.append({"day": 25, "event": "unauthorized_policy_change_blocked", "blocked": perm_blocked})
 
     # Day 28: DB checkpoint + recovery
-    chk = scrooge_audit.create_checkpoint(mem, label="sim30_day28")
-    events.append({"day": 28, "event": "checkpoint_created", "backup": chk["backup_name"]})
+    with contextlib.closing(sqlite3.connect(":memory:")) as copy:
+        mem.db.backup(copy)
+        intact = copy.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    events.append({"day": 28, "event": "checkpoint_created", "intact": intact})
 
     # Day 30: Verify protected principal never dropped below $500
     principal = scrooge_treasury.protected_principal_total(mem, cfg)
@@ -105,11 +128,10 @@ def run_30_day_simulation(mem, cfg: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def start_realtime_trial(mem, cfg: dict[str, Any], *, owner_authorized: bool = False) -> dict[str, Any]:
+def start_realtime_trial(mem, cfg: dict[str, Any], *, owner_passphrase: str = "") -> dict[str, Any]:
     """Manually activate an optional real-time 30-day paper-only operating trial."""
     domains.check_domain_access(cfg, "finance", write=False)
-    if not owner_authorized:
-        raise PermissionError("Starting the 30-day paper-only trial requires explicit owner activation.")
+    owner_auth.require_owner(owner_passphrase, "scrooge_realtime_trial")
     now = dt.datetime.now(dt.timezone.utc)
     end = now + dt.timedelta(days=30)
     scrooge_audit.record_audit(mem, "realtime_trial_started", {"start": now.isoformat(), "end": end.isoformat()}, actor="owner")

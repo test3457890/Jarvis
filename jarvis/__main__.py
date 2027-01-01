@@ -31,6 +31,13 @@ from .brain import Brain
 from .memory import Memory
 
 
+# Names that requests once used to claim the owner's permission. They are refused, so that no caller relies on them.
+SELF_DECLARED_OWNER = frozenset({
+    "owner_authorized", "owner_approved", "owner_authenticated", "owner_authorized_level5",
+    "owner_approved_monetization", "caller", "actor",
+})
+
+
 class App:
     def __init__(self, cfg, use_voice=True, start_watchdog=None):
         from .webui import EventBus
@@ -357,6 +364,7 @@ class App:
             scrooge_business,
             scrooge_capital,
             scrooge_circuit_breaker,
+            scrooge_compliance,
             scrooge_contracts,
             scrooge_creative,
             scrooge_demand,
@@ -386,6 +394,9 @@ class App:
         action=data.get("action")
         args=data.get("args") or {}
         if not isinstance(args,dict):raise ValueError("Arguments must be an object.")
+        claimed=sorted(SELF_DECLARED_OWNER&set(args))
+        if claimed:
+            raise PermissionError(f"A request cannot state that it comes from the owner ({', '.join(claimed)}). Use the owner passphrase.")
         if action=="set_mode":
             domains.check_domain_access(self.cfg,"finance",write=False)
             mode=scrooge_risk.set_mode(self.cfg,args.get("mode","offline"))
@@ -442,6 +453,10 @@ class App:
             "evaluate_micro_software": lambda m, c, **kw: scrooge_assets.evaluate_micro_software(m, c, **kw),
             "prepare_outreach_draft": lambda m, c, **kw: scrooge_demand.prepare_outreach_or_retention_draft(m, c, **kw),
             "sentinel_check_deliverable": lambda m, c, **kw: scrooge_sentinel_guard.inspect_and_sanitize_deliverable(c, **kw),
+            "update_treasury_policy": lambda m, c, **kw: scrooge_treasury.update_treasury_policy(**kw),
+            "reset_treasury_policy": lambda m, c, **kw: scrooge_treasury.reset_treasury_policy(**kw),
+            "update_compliance_policy": lambda m, c, **kw: scrooge_compliance.update_compliance_policy(**kw),
+            "reset_compliance_policy": lambda m, c, **kw: scrooge_compliance.reset_compliance_policy(**kw),
         }
         if action in ext_actions:
             return {"result":ext_actions[action](self.memory,self.cfg,**args)}
@@ -2285,6 +2300,43 @@ def text_chat(app):
             print(f"{assistants.display_name(app.brain.assistant)}: {answer}\n")
 
 
+def _at_terminal():
+    """True when a person can type a hidden passphrase here."""
+    return bool(sys.stdin and sys.stdout and sys.stdin.isatty() and sys.stdout.isatty())
+
+
+def _new_passphrase():
+    first = getpass.getpass("New owner passphrase (hidden): ")
+    if first != getpass.getpass("Type it again: "):
+        raise ValueError("The two passphrases are different. Nothing was changed.")
+    return first
+
+
+def owner_command(command):
+    """Owner sign-in. These need a person at a terminal, so the HUD and AI cannot run them."""
+    if not _at_terminal():
+        print("Run this command yourself in a terminal on this computer.")
+        return 1
+    from . import owner_auth
+    try:
+        if command == "owner-setup":
+            print("This passphrase protects financial recovery and other owner-only actions. JARVIS cannot look it up.")
+            key = owner_auth.enroll(_new_passphrase())
+            print("\nRecovery key, shown only once. Write it down and keep it away from this computer:\n\n  " + key + "\n")
+            return 0
+        if command == "owner-change":
+            old = getpass.getpass("Current owner passphrase (hidden): ")
+            owner_auth.change_passphrase(old, _new_passphrase())
+        else:
+            key = getpass.getpass("Recovery key (hidden): ")
+            owner_auth.reset_with_recovery_key(key, _new_passphrase())
+        print("The owner passphrase was changed.")
+        return 0
+    except (PermissionError, ValueError, OSError) as error:
+        print(str(error))
+        return 1
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "collective-memory":
@@ -2297,6 +2349,8 @@ def main(argv=None):
     if argv and argv[0] in ("reference", "knowledge"):
         from . import reference, knowledge
         return (reference if argv[0] == "reference" else knowledge).cli(argv[1:])
+    if argv and argv[0] in ("owner-setup", "owner-change", "owner-reset"):
+        return owner_command(argv[0])
     p = argparse.ArgumentParser(prog="jarvis", description="Offline personal assistant")
     p.add_argument("command", nargs="?", default="run", choices=["run", "doctor", "voice-check", "briefing", "setup", "security-audit", "watchdog"])
     p.add_argument("--text", action="store_true", help="chat in the terminal instead of by voice")

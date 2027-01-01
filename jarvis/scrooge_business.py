@@ -1,4 +1,12 @@
-"""Scrooge Business: active projects, zero-default spending controls, and break-even analysis."""
+"""Scrooge Business: active projects, zero-default spending controls, and break-even analysis.
+
+No money moves here. The records only count simulated or planned spending against the owner's limits.
+- An amount is reserved before it is used. Reserved and settled amounts both count.
+- One database transaction checks every limit and saves the reservation, so two requests cannot share the same room.
+- `daily` and `monthly` cover all spending together. `per_project` covers one project for its whole life.
+  Every other category counts per calendar month.
+- Every limit starts at $0.00. Only the owner can change one.
+"""
 from __future__ import annotations
 
 import datetime as dt
@@ -6,7 +14,7 @@ import secrets
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
-from . import domains, memory, scrooge_audit, secure
+from . import domains, memory, owner_auth, scrooge_approvals, scrooge_audit, scrooge_circuit_breaker, scrooge_treasury, secure
 
 SPEND_CATEGORIES = frozenset({
     "daily",
@@ -38,6 +46,19 @@ def init_db(mem) -> None:
                 spent_usd TEXT NOT NULL DEFAULT '0.00',
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS scrooge_spending (
+                id TEXT PRIMARY KEY,
+                approval_id TEXT NOT NULL UNIQUE,
+                category TEXT NOT NULL,
+                project_id TEXT NOT NULL DEFAULT '',
+                purpose TEXT NOT NULL,
+                reserved_usd TEXT NOT NULL,
+                actual_usd TEXT,
+                status TEXT NOT NULL CHECK (status IN ('reserved','settled','released')),
+                day TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                closed_at TEXT
+            );
             """
         )
         now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -59,15 +80,84 @@ def _dec(val: Any) -> Decimal:
     return d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+# These limits are totals. An amount is never spent "as" daily or monthly.
+TOTALS = frozenset({"daily", "monthly"})
+
+
+def _today() -> str:
+    return dt.date.today().isoformat()
+
+
+def _used(mem, *, since: str = "", category: str = "", project_id: str = "") -> Decimal:
+    """Add up reserved and settled amounts. Call with `mem._lock` held.
+
+    `since` has no upper end, so turning the computer's clock back does not free any room.
+    """
+    rows = mem.db.execute(
+        """SELECT status, reserved_usd, actual_usd FROM scrooge_spending
+           WHERE status != 'released' AND day >= ? AND (?='' OR category=?) AND (?='' OR project_id=?)""",
+        (since, category, category, project_id, project_id),
+    ).fetchall()
+    return sum((Decimal(actual if status == "settled" else reserved) for status, reserved, actual in rows), Decimal("0.00"))
+
+
+def _limits(mem) -> dict[str, tuple[Decimal, str]]:
+    rows = mem.db.execute("SELECT category, limit_usd, updated_at FROM scrooge_spending_limits").fetchall()
+    return {category: (_dec(limit), updated) for category, limit, updated in rows}
+
+
+def _rooms(mem, category: str, project_id: str) -> list[tuple[str, Decimal, Decimal]]:
+    """Every limit that applies, as (name, limit, used). Call with `mem._lock` held."""
+    limits = _limits(mem)
+    day = _today()
+    month = day[:7] + "-01"
+    rooms = [
+        ("daily", limits["daily"][0], _used(mem, since=day)),
+        ("monthly", limits["monthly"][0], _used(mem, since=month)),
+    ]
+    if category != "per_project":
+        rooms.append((category, limits[category][0], _used(mem, since=month, category=category)))
+    if project_id:
+        row = mem.db.execute("SELECT budget_usd FROM scrooge_projects WHERE id=?", (project_id,)).fetchone()
+        if not row:
+            raise ValueError("Unknown project.")
+        used = _used(mem, project_id=project_id)
+        rooms += [("per_project", limits["per_project"][0], used), ("project budget", _dec(row[0]), used)]
+    return rooms
+
+
+def _check_rooms(rooms: list[tuple[str, Decimal, Decimal]], amount: Decimal) -> Decimal:
+    for name, limit, used in rooms:
+        if used + amount > limit:
+            raise PermissionError(
+                f"Spending limit exceeded for '{name}': limit=${limit}, already reserved or spent=${used}, requested=${amount}.")
+    return min(limit - used - amount for _, limit, used in rooms)
+
+
+def _check_category(category: str, project_id: str) -> None:
+    if category not in SPEND_CATEGORIES:
+        raise ValueError(f"Unknown spending category '{category}'.")
+    if category in TOTALS:
+        raise ValueError(f"'{category}' is a total for all spending. Choose what the money is for.")
+    if category == "per_project" and not project_id:
+        raise ValueError("Project spending needs a project_id.")
+
+
 def get_spending_limits(mem, cfg: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Show each limit with what is used now. For `per_project`, this is the total over all projects."""
     domains.check_domain_access(cfg, "finance", write=False)
     init_db(mem)
+    day = _today()
+    month = day[:7] + "-01"
     with mem._lock:
-        rows = mem.db.execute("SELECT category, limit_usd, spent_usd, updated_at FROM scrooge_spending_limits").fetchall()
-    return {
-        cat: {"limit_usd": lim, "spent_usd": sp, "updated_at": upd}
-        for cat, lim, sp, upd in rows
-    }
+        used = {"daily": _used(mem, since=day), "monthly": _used(mem, since=month)}
+        out = {}
+        for category, (limit, updated) in _limits(mem).items():
+            spent = used.get(category)
+            if spent is None:
+                spent = _used(mem, category=category, since="" if category == "per_project" else month)
+            out[category] = {"limit_usd": str(limit), "spent_usd": str(spent), "updated_at": updated}
+    return out
 
 
 def set_spending_limit(
@@ -76,22 +166,21 @@ def set_spending_limit(
     category: str,
     limit_usd: str | float | Decimal,
     *,
-    owner_approved: bool = False,
+    owner_passphrase: str = "",
 ) -> dict[str, Any]:
     domains.check_domain_access(cfg, "finance", write=False)
     if category not in SPEND_CATEGORIES:
         raise ValueError(f"Unknown spending category '{category}'.")
-    if not owner_approved:
-        raise PermissionError("Changing spending limits requires explicit owner authorization.")
     init_db(mem)
     lim = _dec(limit_usd)
+    owner_auth.require_owner(owner_passphrase, "scrooge_spending_limit")
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     with mem._lock, mem.db:
         mem.db.execute(
             "UPDATE scrooge_spending_limits SET limit_usd=?, updated_at=? WHERE category=?",
             (str(lim), now, category),
         )
-    scrooge_audit.record_audit(mem, "spending_limit_updated", {"category": category, "limit_usd": str(lim)})
+    scrooge_audit.record_audit(mem, "spending_limit_updated", {"category": category, "limit_usd": str(lim)}, actor="owner")
     return {"category": category, "limit_usd": str(lim)}
 
 
@@ -101,32 +190,108 @@ def check_spending_allowed(
     *,
     category: str,
     amount_usd: str | float | Decimal,
-    owner_approved: bool = False,
+    project_id: str = "",
 ) -> dict[str, Any]:
-    """Fail-closed spending limit check. Defaults to $0.00 external spending authorization."""
+    """Check an estimate against the limits. This reserves nothing and is not a permission to spend."""
     domains.check_domain_access(cfg, "finance", write=False)
-    if category not in SPEND_CATEGORIES:
-        raise ValueError(f"Unknown spending category '{category}'.")
+    _check_category(category, project_id)
     init_db(mem)
-    amt = _dec(amount_usd)
-    if amt <= Decimal("0.00"):
-        return {"allowed": True, "category": category, "amount_usd": "0.00", "remaining_usd": "0.00"}
-    if not owner_approved:
-        secure.audit("scrooge_spend_blocked_no_approval", {"category": category, "amount": str(amt)})
-        raise PermissionError("Spending blocked: Scrooge cannot spend money without explicit owner approval.")
+    amount = _dec(amount_usd)
     with mem._lock:
-        row = mem.db.execute(
-            "SELECT limit_usd, spent_usd FROM scrooge_spending_limits WHERE category=?",
-            (category,),
-        ).fetchone()
-    lim = Decimal(row[0]) if row else Decimal("0.00")
-    spent = Decimal(row[1]) if row else Decimal("0.00")
-    if spent + amt > lim:
-        secure.audit("scrooge_spend_limit_exceeded", {"category": category, "limit": str(lim), "requested": str(amt)})
-        raise PermissionError(
-            f"Spending limit exceeded for '{category}': limit=${lim}, already spent=${spent}, requested=${amt}."
-        )
-    return {"allowed": True, "category": category, "amount_usd": str(amt), "remaining_usd": str(lim - spent - amt)}
+        rooms = _rooms(mem, category, project_id)
+    remaining = _check_rooms(rooms, amount) if amount > 0 else min(limit - used for _, limit, used in rooms)
+    return {"within_limits": True, "authorized": False, "category": category, "amount_usd": str(amount),
+            "remaining_usd": str(max(remaining, Decimal("0.00")))}
+
+
+def reserve_spending(
+    mem,
+    cfg: dict[str, Any],
+    *,
+    category: str,
+    amount_usd: str | float | Decimal,
+    purpose: str,
+    approval_id: str,
+    project_id: str = "",
+) -> dict[str, Any]:
+    """Reserve an amount that the owner approved. Refuse it when any limit would be passed."""
+    domains.check_domain_access(cfg, "finance", write=False)
+    _check_category(category, project_id)
+    amount = _dec(amount_usd)
+    if amount <= 0:
+        raise ValueError("Reserve an amount above zero.")
+    scrooge_treasury.load_treasury_policy()
+    scrooge_approvals.init_db(mem)
+    scrooge_circuit_breaker.require_not_frozen(mem, cfg)
+    init_db(mem)
+    rid = f"spd-{secrets.token_hex(6)}"
+    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with mem._lock:
+        mem.db.execute("BEGIN IMMEDIATE")
+        try:
+            state, kill = mem.db.execute("SELECT state, kill_switch_active FROM scrooge_circuit_state WHERE id=1").fetchone()
+            if kill or state in scrooge_circuit_breaker.BLOCKED_EXECUTION_STATES:
+                raise PermissionError(f"Blocked: Scrooge is in {state}.")
+            approval = mem.db.execute(
+                "SELECT status, financial_amount FROM scrooge_approvals WHERE id=?", (approval_id,)).fetchone()
+            if not approval or approval[0] != "approved" or Decimal(approval[1]) != amount:
+                raise PermissionError("Spending blocked: the owner has not approved exactly this amount.")
+            if mem.db.execute("SELECT 1 FROM scrooge_spending WHERE approval_id=?", (approval_id,)).fetchone():
+                raise PermissionError("Spending blocked: this approval was already used for a reservation.")
+            remaining = _check_rooms(_rooms(mem, category, project_id), amount)
+            mem.db.execute(
+                """INSERT INTO scrooge_spending
+                   (id, approval_id, category, project_id, purpose, reserved_usd, status, day, created_at)
+                   VALUES (?,?,?,?,?,?,'reserved',?,?)""",
+                (rid, approval_id, category, project_id, str(purpose)[:120], str(amount), _today(), now),
+            )
+            mem.db.commit()
+        except BaseException as exc:
+            mem.db.rollback()
+            if isinstance(exc, PermissionError):
+                secure.audit("scrooge_spend_blocked", {"category": category, "amount": str(amount)})
+            raise
+    scrooge_audit.record_audit(mem, "spending_reserved", {"id": rid, "category": category, "amount_usd": str(amount)})
+    return {"id": rid, "category": category, "reserved_usd": str(amount), "status": "reserved", "remaining_usd": str(remaining)}
+
+
+def _close(mem, reservation_id: str, status: str, actual: Decimal | None) -> dict[str, Any]:
+    init_db(mem)
+    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with mem._lock, mem.db:
+        row = mem.db.execute("SELECT reserved_usd FROM scrooge_spending WHERE id=?", (reservation_id,)).fetchone()
+        if not row:
+            raise ValueError("Unknown spending reservation.")
+        if actual is not None and actual > Decimal(row[0]):
+            raise PermissionError(f"The amount is above the ${row[0]} that was reserved. Ask for a new approval.")
+        done = mem.db.execute(
+            "UPDATE scrooge_spending SET status=?, actual_usd=?, closed_at=? WHERE id=? AND status='reserved'",
+            (status, None if actual is None else str(actual), now, reservation_id)).rowcount
+        if done != 1:
+            raise PermissionError("This reservation is already closed.")
+    scrooge_audit.record_audit(mem, f"spending_{status}", {"id": reservation_id, "actual_usd": None if actual is None else str(actual)})
+    return {"id": reservation_id, "status": status, "actual_usd": None if actual is None else str(actual)}
+
+
+def settle_spending(mem, cfg: dict[str, Any], reservation_id: str, actual_usd: str | float | Decimal) -> dict[str, Any]:
+    """Record what was really used. The rest of the reservation becomes free again."""
+    domains.check_domain_access(cfg, "finance", write=False)
+    return _close(mem, reservation_id, "settled", _dec(actual_usd))
+
+
+def release_spending(mem, cfg: dict[str, Any], reservation_id: str) -> dict[str, Any]:
+    """Cancel a reservation that was certainly not used. When unsure, leave it reserved."""
+    domains.check_domain_access(cfg, "finance", write=False)
+    return _close(mem, reservation_id, "released", None)
+
+
+def list_spending(mem, cfg: dict[str, Any], limit: int = 50) -> list[dict[str, Any]]:
+    domains.check_domain_access(cfg, "finance", write=False)
+    init_db(mem)
+    with mem._lock:
+        cur = mem.db.execute("SELECT * FROM scrooge_spending ORDER BY rowid DESC LIMIT ?", (max(1, min(500, int(limit))),))
+        cols = [d[0] for d in cur.description]
+        return [dict(zip(cols, r)) for r in cur.fetchall()]
 
 
 def break_even_analysis(

@@ -33,7 +33,7 @@ Extension to Scrooge AI 2.0 focused on capital protection, financial circuit bre
 
 - **States**: `DISABLED`, `PAPER_TRADING`, `MONITORING`, `NORMAL_REVIEW`, `CAUTION`, `RESTRICTED`, `FINANCIAL_FREEZE`, `CRITICAL_LOCKDOWN`, `RECOVERY_REVIEW`.
 - **Illustrative Thresholds** ($500 principal / $800 peak equity): `$775` early warning (`CAUTION`), `$750` (`RESTRICTED`), `$700` (`FINANCIAL_FREEZE`), `$600` (`CRITICAL_LOCKDOWN` + revoke pending approvals), `<= $500` capital protection incident.
-- **Persistence & Recovery**: State is persisted in SQLite and `APP_DIR/scrooge_kill_switch`. Terminating Scrooge does not cancel external broker orders; the owner must review external accounts directly. Recovery requires verified reconciliation, investigation notes, Sentinel security posture check, market data review, compliance review, and explicit owner authorization.
+- **Persistence & Recovery**: The state is kept in SQLite and in the files `scrooge_freeze` and `scrooge_kill_switch`. Automatic checks can only make it stricter. Better equity, a later freeze, a restart, or an older backup does not end a freeze. Stopping Scrooge does not cancel orders at a broker, so the owner must check external accounts directly. Section 6 explains recovery.
 
 ## 4. Market Data Licensing, OSS Evaluation & Fake News Defense
 
@@ -50,3 +50,58 @@ Live trading and real-money execution remain **disabled** in this phase. Any fut
 3. Account-level hard limits (cash-only, no margin/leverage, no ACH/wire authority).
 4. Independent security review (Sentinel + Arbiter + external audit), financial regulatory review, and explicit owner authorization.
 5. Broker-side kill switches, automated reconciliation, and documented incident response/recovery procedures.
+
+## 6. Owner Control
+
+A request cannot prove who sent it. Flags such as `owner_authorized` are refused. Owner actions need the owner passphrase.
+
+### Set up the passphrase
+
+1. Open a terminal on the computer that runs JARVIS.
+2. Run `python -m jarvis owner-setup`.
+3. Enter a passphrase of at least 12 characters, twice.
+4. Write down the recovery key. It is shown once.
+5. Keep the recovery key away from the computer.
+
+`owner-change` replaces the passphrase. `owner-reset` uses the recovery key.
+
+### What needs the passphrase
+
+- Approving an action, changing a spending limit, or ending a freeze
+- Restoring a Scrooge checkpoint or recording an owner withdrawal
+- Lowering the protected floor, or monetizing a GitHub project
+- Changing or resetting a policy, or stating that tests and reviews passed
+
+Denying an action and freezing never need it.
+
+### End a freeze
+
+1. Find and fix the cause.
+2. Reconcile every account again. Recovery stays blocked while the latest reconciliation of an account failed.
+3. Turn off JARVIS Lockdown if it is on.
+4. In Money Mode, open Advanced View and choose **Financial Recovery (end a freeze)**.
+5. Set the three review statements to `true`, and write your investigation notes.
+6. Enter the owner passphrase and click **Run local action**.
+
+All open approvals are withdrawn. Ask for new ones.
+
+### Policies
+
+- Without a policy file, the strict built-in policy applies.
+- A changed policy carries the owner's Ed25519 signature. Only the passphrase opens the signing key.
+- A missing, damaged, swapped, or older policy blocks financial actions. The dashboard shows the problem.
+- **Reset the treasury policy** or **Reset the compliance policy** repairs it. The refused files are kept.
+- No policy can turn on live trading, borrowing, margin, or automatic transfers, deposits, or withdrawals.
+
+### Spending limits
+
+- Nothing is paid. The records count planned or simulated spending.
+- Every limit starts at $0.00. A purchase needs room in the daily total, the monthly total, and its own category.
+- An amount is reserved before use, in one database transaction. Two requests cannot use the same room.
+- An unclear result stays reserved until someone closes it.
+
+### Limits of this protection
+
+- It does not stop a program that already runs as your operating system user. Such a program can change JARVIS itself.
+- Setting the computer's clock forward starts a new day or month.
+- Approval details are stored in the local database without extra encryption.

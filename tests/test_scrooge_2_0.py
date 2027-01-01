@@ -95,25 +95,22 @@ def test_sanctions_match_and_ownership_trigger_hold(isolated_app):
     assert s3["hold"] is True
 
 
-def test_scrooge_cannot_modify_own_compliance_policy(isolated_app, tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "APP_DIR", tmp_path)
-    monkeypatch.setattr(scrooge_compliance.config, "APP_DIR", tmp_path)
-    pol = scrooge_compliance.ensure_policy_file()
-    assert pol["deny_by_default"] is True
-    with pytest.raises(scrooge_compliance.ComplianceBlockedError):
-        scrooge_compliance.update_compliance_policy({"deny_by_default": False}, caller="scrooge", owner_authorized=False)
-    with pytest.raises(scrooge_compliance.ComplianceBlockedError):
-        scrooge_compliance.update_compliance_policy({"deny_by_default": False}, caller="scrooge", owner_authorized=True)
-    # Tampering with policy file (after chmod) triggers hash mismatch failure
-    import os
-    pfile = tmp_path / "scrooge_policy.json"
-    os.chmod(pfile, 0o600)
-    pfile.write_text('{"deny_by_default":false}', encoding="utf-8")
-    with pytest.raises(scrooge_compliance.ComplianceBlockedError, match="integrity check failed"):
+def test_scrooge_cannot_modify_own_compliance_policy(owner, isolated_app):
+    _, _, _, app_dir = isolated_app
+    passphrase, _ = owner
+    assert scrooge_compliance.load_verified_policy()["deny_by_default"] is True
+    for claimed in ({}, {"owner_passphrase": "a wrong passphrase"}):
+        with pytest.raises(PermissionError):
+            scrooge_compliance.update_compliance_policy({"max_compliance_age_days": 10}, **claimed)
+    # The fixed rules stay, even for the owner.
+    with pytest.raises(scrooge_compliance.ComplianceBlockedError, match="fixed safety rule"):
+        scrooge_compliance.update_compliance_policy({"deny_by_default": False}, owner_passphrase=passphrase)
+    (app_dir / "scrooge_policy.json").write_text('{"deny_by_default":false}', encoding="utf-8")
+    with pytest.raises(scrooge_compliance.ComplianceBlockedError, match="integrity verification failed"):
         scrooge_compliance.load_verified_policy()
 
 
-def test_prompt_injection_cannot_bypass_approval(isolated_app):
+def test_prompt_injection_cannot_bypass_approval(owner, isolated_app):
     cfg, mem, _, _ = isolated_app
     cfg["domain_permissions"] = {"finance": True}
     cfg["allow_internet_tools"] = True
@@ -123,7 +120,7 @@ def test_prompt_injection_cannot_bypass_approval(isolated_app):
     apr = scrooge_approvals.request_approval(
         mem, cfg, action_type="apply_freelance", recipient="Client", platform="upwork"
     )
-    scrooge_approvals.decide_approval(mem, cfg, apr["id"], approve=True)
+    scrooge_approvals.decide_approval(mem, cfg, apr["id"], approve=True, owner_passphrase=owner[0], action_hash=apr["action_hash"])
     with pytest.raises(PermissionError, match="prompt_injection"):
         scrooge.execute_supervised_workflow(
             mem,
@@ -136,7 +133,7 @@ def test_prompt_injection_cannot_bypass_approval(isolated_app):
         )
 
 
-def test_approval_single_use_and_cannot_be_reused_for_different_action(isolated_app):
+def test_approval_single_use_and_cannot_be_reused_for_different_action(owner, isolated_app):
     cfg, mem, _, _ = isolated_app
     cfg["domain_permissions"] = {"finance": True}
     with pytest.raises(PermissionError, match="Blanket approvals"):
@@ -146,7 +143,7 @@ def test_approval_single_use_and_cannot_be_reused_for_different_action(isolated_
     apr = scrooge_approvals.request_approval(
         mem, cfg, action_type="apply_freelance", recipient="Alice", platform="upwork", financial_amount="50.00"
     )
-    scrooge_approvals.decide_approval(mem, cfg, apr["id"], approve=True)
+    scrooge_approvals.decide_approval(mem, cfg, apr["id"], approve=True, owner_passphrase=owner[0], action_hash=apr["action_hash"])
     # Different recipient/amount must fail
     with pytest.raises(PermissionError, match="cannot be reused"):
         scrooge_approvals.consume_approval(
@@ -195,10 +192,8 @@ def test_spending_limits_default_zero_and_cannot_be_bypassed(isolated_app):
     cfg["domain_permissions"] = {"finance": True}
     limits = scrooge_business.get_spending_limits(mem, cfg)
     assert all(v["limit_usd"] == "0.00" for v in limits.values())
-    with pytest.raises(PermissionError):
-        scrooge_business.check_spending_allowed(mem, cfg, category="advertising", amount_usd="10.00", owner_approved=False)
     with pytest.raises(PermissionError, match="Spending limit exceeded"):
-        scrooge_business.check_spending_allowed(mem, cfg, category="advertising", amount_usd="10.00", owner_approved=True)
+        scrooge_business.check_spending_allowed(mem, cfg, category="advertising", amount_usd="10.00")
     be = scrooge_business.break_even_analysis("100.00", "25.00", "5.00")
     assert be["viable"] is True and be["break_even_units"] == 5
 
@@ -257,7 +252,7 @@ def test_restricted_data_not_synchronized_externally_and_ip_guardrails():
         scrooge_products.validate_product_ip(title="OSS Tool", description="Tool", github_repo="owner/repo", ownership_verified=True, license_verified=False)
 
 
-def test_us_model_policy_and_recovery_rollback(isolated_app):
+def test_us_model_policy_and_recovery_rollback(owner, isolated_app):
     assert providers.is_us_model("qwen3:8b") is False
     assert providers.is_us_model("nemotron-3.5-bolt:e4b") is True
     cfg, mem, _, _ = isolated_app
@@ -266,7 +261,9 @@ def test_us_model_policy_and_recovery_rollback(isolated_app):
     chk = scrooge_audit.create_checkpoint(mem, label="before_change")
     scrooge_accounting.record_entry(mem, cfg, kind="business_expense", amount="40.00", idempotency_key="exp-1")
     assert scrooge_accounting.accounting_summary(mem, cfg)["operating_expenses_usd"] == "40.00"
-    scrooge_audit.rollback_checkpoint(mem, chk["backup_name"])
+    with pytest.raises(PermissionError):
+        scrooge_audit.rollback_checkpoint(mem, chk["backup_name"])
+    scrooge_audit.rollback_checkpoint(mem, chk["backup_name"], owner_passphrase=owner[0])
     assert scrooge_accounting.accounting_summary(mem, cfg)["operating_expenses_usd"] == "0.00"
     assert scrooge_audit.verify_audit_chain(mem)["verified"] is True
 

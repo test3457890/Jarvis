@@ -1,7 +1,9 @@
 """Scrooge Approval Center: centralized, single-use, exact-action owner approvals.
 
 Invariants:
-- Approvals identify exact action_type, recipient, platform, financial_amount, data_shared, risks, and expires_at.
+- The complete action is stored and shown. Nothing in it is shortened. Text that is too long is refused.
+- Only the owner can approve, with the owner passphrase and the hash of the action that was shown.
+- Nothing can be approved or used during a financial freeze.
 - Each approval is bound to a SHA-256 `action_hash` of the exact canonical payload.
 - Blanket approvals are prohibited.
 - Approvals expire and cannot be reused for materially different actions.
@@ -13,11 +15,12 @@ import datetime as dt
 import hashlib
 import json
 import secrets
+import unicodedata
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
-from . import arbiter_bridge, domains, secure
+from . import arbiter_bridge, domains, owner_auth, secure
 
 APPROVAL_ACTION_TYPES = frozenset({
     "apply_freelance",
@@ -54,6 +57,10 @@ def init_db(mem) -> None:
                 decided_at TEXT,
                 used_at TEXT
             );
+            CREATE TABLE IF NOT EXISTS scrooge_approval_actions (
+                approval_id TEXT PRIMARY KEY,
+                action_json TEXT NOT NULL
+            );
             """
         )
         mem.db.commit()
@@ -61,6 +68,20 @@ def init_db(mem) -> None:
 
 def _now_utc() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
+
+
+MAX_ACTION_CHARS = 20_000
+_LIMITS = {"recipient": 160, "platform": 120, "data_shared": 300, "risks": 400}
+
+
+def _exact(name: str, value: Any) -> str:
+    """Return the text unchanged. Refuse text that could not be shown in full or that hides characters."""
+    text = str(value or "").strip()
+    if len(text) > _LIMITS[name]:
+        raise ValueError(f"{name} is longer than {_LIMITS[name]} characters. Shorten it, so that all of it can be shown.")
+    if any(unicodedata.category(c) in ("Cc", "Cf", "Co", "Cs") and c not in "\n\t" for c in text):
+        raise ValueError(f"{name} contains hidden characters.")
+    return text
 
 
 def compute_action_hash(
@@ -88,6 +109,7 @@ def compute_action_hash(
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=True,
+        allow_nan=False,
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -114,11 +136,18 @@ def request_approval(
         raise ValueError(f"Unsupported approval action_type '{action_type}'.")
     if not str(recipient or "").strip() or not str(platform or "").strip():
         raise ValueError("Approval requires exact recipient and platform.")
+    recipient, platform = _exact("recipient", recipient), _exact("platform", platform)
+    data_shared, risks = _exact("data_shared", data_shared), _exact("risks", risks)
+    if payload is not None and not isinstance(payload, dict):
+        raise ValueError("payload must be an object.")
     ttl = max(1, min(1440, int(ttl_minutes)))
     init_db(mem)
     now = _now_utc()
     expires = now + dt.timedelta(minutes=ttl)
-    amt_str = str(Decimal(str(financial_amount)).quantize(Decimal("0.01")))
+    amount = Decimal(str(financial_amount))
+    if not amount.is_finite() or amount < 0 or amount != amount.quantize(Decimal("0.01")):
+        raise ValueError("financial_amount must be zero or more, in whole cents.")
+    amt_str = str(amount.quantize(Decimal("0.01")))
     action_hash = compute_action_hash(
         action_type=action_type,
         recipient=recipient,
@@ -128,6 +157,12 @@ def request_approval(
         payload=payload,
     )
     req_id = f"apr-{secrets.token_hex(6)}"
+    action_json = json.dumps(
+        {"action_type": action_type, "recipient": recipient, "platform": platform, "financial_amount": amt_str,
+         "data_shared": data_shared, "risks": risks, "payload": payload or {}},
+        sort_keys=True, ensure_ascii=True, allow_nan=False)
+    if len(action_json) > MAX_ACTION_CHARS:
+        raise ValueError("The action is too large to show in full. Split it into smaller actions.")
     with mem._lock, mem.db:
         mem.db.execute(
             """INSERT INTO scrooge_approvals
@@ -137,11 +172,11 @@ def request_approval(
             (
                 req_id,
                 action_type,
-                str(recipient).strip()[:160],
-                str(platform).strip()[:120],
+                recipient,
+                platform,
                 amt_str,
-                str(data_shared).strip()[:300],
-                str(risks).strip()[:400],
+                data_shared,
+                risks,
                 action_hash,
                 "pending",
                 now.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -150,6 +185,7 @@ def request_approval(
                 None,
             ),
         )
+        mem.db.execute("INSERT INTO scrooge_approval_actions (approval_id, action_json) VALUES (?,?)", (req_id, action_json))
     secure.audit("scrooge_approval_requested", {"id": req_id, "action_type": action_type, "platform": platform})
     return get_approval(mem, req_id)
 
@@ -159,19 +195,38 @@ def _arbiter_killed(cfg: dict[str, Any]) -> bool:
     return bool(data_dir and (data_dir / "KILL").exists())
 
 
+def _require_usable(mem, cfg: dict[str, Any]) -> None:
+    from . import scrooge_circuit_breaker
+    if _arbiter_killed(cfg):
+        raise PermissionError("Blocked: Arbiter KILL switch is active.")
+    scrooge_circuit_breaker.require_not_frozen(mem, cfg)
+
+
 def decide_approval(
     mem,
     cfg: dict[str, Any],
     approval_id: str,
     *,
     approve: bool,
+    owner_passphrase: str = "",
+    action_hash: str = "",
     now: dt.datetime | None = None,
 ) -> dict[str, Any]:
-    """Owner decision on a pending approval. Blocked in Lockdown or Arbiter KILL."""
+    """Decide on a pending approval. Anyone may deny. Approving needs the owner and the hash of the shown action."""
     domains.check_domain_access(cfg, "finance", write=False)
-    if approve and _arbiter_killed(cfg):
-        raise PermissionError("Cannot approve Scrooge actions while Arbiter KILL switch is active.")
+    if type(approve) is not bool:
+        raise ValueError("approve must be true or false.")
     init_db(mem)
+    if approve:
+        _require_usable(mem, cfg)
+        shown = get_approval(mem, approval_id)
+        if shown["status"] != "pending":
+            raise ValueError(f"Approval '{approval_id}' is already '{shown['status']}'.")
+        if not shown["complete"]:
+            raise PermissionError(shown["problem"])
+        if action_hash != shown["action_hash"]:
+            raise PermissionError("Send the action_hash of the action that was shown, so that exactly this action is approved.")
+        owner_auth.require_owner(owner_passphrase, "scrooge_approval")
     cur_dt = now or _now_utc()
     with mem._lock:
         row = mem.db.execute(
@@ -189,11 +244,13 @@ def decide_approval(
             mem.db.commit()
             raise PermissionError(f"Approval '{approval_id}' has expired.")
         new_status = "approved" if approve else "denied"
-        mem.db.execute(
-            "UPDATE scrooge_approvals SET status=?, decided_at=? WHERE id=?",
-            (new_status, cur_dt.strftime("%Y-%m-%dT%H:%M:%SZ"), approval_id),
-        )
+        changed = mem.db.execute(
+            "UPDATE scrooge_approvals SET status=?, decided_at=? WHERE id=? AND status='pending' AND (?='' OR action_hash=?)",
+            (new_status, cur_dt.strftime("%Y-%m-%dT%H:%M:%SZ"), approval_id, action_hash, action_hash),
+        ).rowcount
         mem.db.commit()
+        if changed != 1:
+            raise PermissionError("This approval changed while it was being decided. Nothing was approved.")
     secure.audit("scrooge_approval_decided", {"id": approval_id, "approved": bool(approve)})
     return get_approval(mem, approval_id)
 
@@ -213,9 +270,8 @@ def consume_approval(
 ) -> dict[str, Any]:
     """Verify and consume a single-use approval for an exact action. Fails closed on any mismatch."""
     domains.check_domain_access(cfg, "finance", write=False)
-    if _arbiter_killed(cfg):
-        raise PermissionError("Execution blocked: Arbiter KILL switch is active.")
     init_db(mem)
+    _require_usable(mem, cfg)
     cur_dt = now or _now_utc()
     expected_hash = compute_action_hash(
         action_type=action_type,
@@ -245,11 +301,14 @@ def consume_approval(
             raise PermissionError(
                 "Approval cannot be reused for a different action, recipient, platform, amount, or payload."
             )
-        mem.db.execute(
-            "UPDATE scrooge_approvals SET status='consumed', used_at=? WHERE id=?",
-            (cur_dt.strftime("%Y-%m-%dT%H:%M:%SZ"), approval_id),
-        )
+        # The condition also stops a second JARVIS process from using the same approval.
+        used = mem.db.execute(
+            "UPDATE scrooge_approvals SET status='consumed', used_at=? WHERE id=? AND status='approved' AND action_hash=?",
+            (cur_dt.strftime("%Y-%m-%dT%H:%M:%SZ"), approval_id, expected_hash),
+        ).rowcount
         mem.db.commit()
+        if used != 1:
+            raise PermissionError(f"Approval '{approval_id}' was already used or withdrawn.")
     secure.audit("scrooge_approval_consumed", {"id": approval_id, "action_type": action_type})
     return get_approval(mem, approval_id)
 
@@ -266,23 +325,37 @@ def revoke_all_pending(mem) -> int:
     return count
 
 
+_SELECT = """SELECT a.*, d.action_json FROM scrooge_approvals a
+             LEFT JOIN scrooge_approval_actions d ON d.approval_id = a.id"""
+
+
+def _describe(row: dict[str, Any]) -> dict[str, Any]:
+    """Add the complete stored action, and check that it is the one the hash stands for."""
+    try:
+        action = json.loads(row.pop("action_json") or "null")
+        named = {key: action[key] for key in ("action_type", "recipient", "platform", "financial_amount", "data_shared", "payload")}
+        complete = compute_action_hash(**named) == row["action_hash"] and action["risks"] == row["risks"]
+    except (ValueError, TypeError, KeyError):
+        action, complete = None, False
+    problem = "" if complete else "The complete action is missing or was changed. Deny this request and ask again."
+    return {**row, "action": action if complete else None, "complete": complete, "problem": problem}
+
+
 def get_approval(mem, approval_id: str) -> dict[str, Any]:
     init_db(mem)
     with mem._lock:
-        cur = mem.db.execute("SELECT * FROM scrooge_approvals WHERE id=?", (approval_id,))
+        cur = mem.db.execute(_SELECT + " WHERE a.id=?", (approval_id,))
         row = cur.fetchone()
         if not row:
             raise ValueError(f"Approval '{approval_id}' not found.")
         cols = [d[0] for d in cur.description]
-        return dict(zip(cols, row))
+    return _describe(dict(zip(cols, row)))
 
 
 def list_approvals(mem, status: str | None = None) -> list[dict[str, Any]]:
     init_db(mem)
     with mem._lock:
-        if status:
-            cur = mem.db.execute("SELECT * FROM scrooge_approvals WHERE status=? ORDER BY created_at DESC", (status,))
-        else:
-            cur = mem.db.execute("SELECT * FROM scrooge_approvals ORDER BY created_at DESC")
+        cur = mem.db.execute(_SELECT + " WHERE ? IS NULL OR a.status=? ORDER BY a.created_at DESC", (status or None, status))
         cols = [d[0] for d in cur.description]
-        return [dict(zip(cols, r)) for r in cur.fetchall()]
+        rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+    return [_describe(row) for row in rows]

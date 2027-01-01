@@ -12,7 +12,7 @@ import re
 import secrets
 from typing import Any
 
-from . import domains, scrooge_approvals, scrooge_risk, secure
+from . import domains, owner_auth, scrooge_approvals, scrooge_risk, secure
 
 CANDIDATE_MARKETPLACES = ("etsy", "gumroad", "payhip", "ko-fi", "creative_market", "adobe_stock")
 
@@ -53,7 +53,7 @@ def validate_product_ip(
     ownership_verified: bool = False,
     license_verified: bool = False,
     contributor_rights_verified: bool = False,
-    owner_approved_monetization: bool = False,
+    owner_passphrase: str = "",
 ) -> dict[str, Any]:
     """Enforce strict IP and confidentiality boundaries before creating or packaging a digital product."""
     combined = f"{title}\n{description}\n{source_origin}"
@@ -63,11 +63,13 @@ def validate_product_ip(
             "Blocked: cannot commercialize confidential, university-restricted, Civil Air Patrol, client, or proprietary third-party materials."
         )
     if github_repo:
-        if not (ownership_verified and license_verified and contributor_rights_verified and owner_approved_monetization):
+        # The passphrase shows that these statements come from the owner.
+        if not (ownership_verified is license_verified is contributor_rights_verified is True):
             secure.audit("scrooge_github_monetize_blocked", {"repo": github_repo[:120]})
             raise PermissionError(
                 "Blocked: monetizing a GitHub project requires verified ownership, license, contributor rights, and owner approval."
             )
+        owner_auth.require_owner(owner_passphrase, "scrooge_monetize_project")
     return {"cleared": True, "source_origin": source_origin}
 
 
@@ -86,7 +88,7 @@ def prepare_product_draft(
     ownership_verified: bool = False,
     license_verified: bool = False,
     contributor_rights_verified: bool = False,
-    owner_approved_monetization: bool = False,
+    owner_passphrase: str = "",
 ) -> dict[str, Any]:
     """Prepare a staged digital product draft locally (never auto-publishes)."""
     domains.check_domain_access(cfg, "finance", write=False)
@@ -98,7 +100,7 @@ def prepare_product_draft(
         ownership_verified=ownership_verified,
         license_verified=license_verified,
         contributor_rights_verified=contributor_rights_verified,
-        owner_approved_monetization=owner_approved_monetization,
+        owner_passphrase=owner_passphrase,
     )
     init_db(mem)
     pid = f"prd-{secrets.token_hex(5)}"

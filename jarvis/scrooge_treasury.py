@@ -6,22 +6,17 @@ Invariants:
 - Third-party investment funds are strictly prohibited.
 - Owner contributions are never counted as revenue or investment profit.
 - Strict no-debt architecture: margin, leverage, shorting, loans, overdrafts, and credit-funded investing are blocked.
-- Owner-controlled treasury policy is protected by SHA-256 integrity hash and read-only OS permissions.
+- The treasury policy is the built-in default or a policy that the owner signed. See `scrooge_policy`.
 """
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
-import json
-import os
 import re
 import secrets
-import stat
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from pathlib import Path
 from typing import Any
 
-from . import config, domains, scrooge_audit, secure
+from . import domains, owner_auth, scrooge_audit, scrooge_policy, secure
 
 TREASURY_POLICY_VERSION = "2.0.0"
 
@@ -82,96 +77,35 @@ def _dec(val: Any, *, allow_zero: bool = True) -> Decimal:
     return d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def _policy_path() -> Path:
-    return config.APP_DIR / "scrooge_treasury_policy.json"
+POLICY_NAME = "scrooge_treasury_policy"
 
-
-def _policy_sig_path() -> Path:
-    return config.APP_DIR / "scrooge_treasury_policy.sha256"
-
-
-def _canonical(obj: Any) -> str:
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-
-
-def _hash(obj: Any) -> str:
-    return hashlib.sha256(_canonical(obj).encode("utf-8")).hexdigest()
-
-
-def ensure_treasury_policy() -> dict[str, Any]:
-    path = _policy_path()
-    sig = _policy_sig_path()
-    if not path.exists():
-        config.APP_DIR.mkdir(parents=True, exist_ok=True)
-        path.write_text(_canonical(DEFAULT_TREASURY_POLICY), encoding="utf-8")
-        sig.write_text(_hash(DEFAULT_TREASURY_POLICY), encoding="utf-8")
-        if os.name == "posix":
-            try:
-                os.chmod(path, stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
-                os.chmod(sig, stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
-            except OSError:
-                pass
-        return dict(DEFAULT_TREASURY_POLICY)
-    return load_treasury_policy()
+# Part of the code. No settings file can change these, even one that the owner signed.
+FIXED_TREASURY_RULES: dict[str, Any] = {
+    "version": TREASURY_POLICY_VERSION,
+    "live_trading_enabled": False,
+    "automatic_deposits_enabled": False,
+    "automatic_withdrawals_enabled": False,
+    "automatic_transfers_enabled": False,
+    "margin_enabled": False,
+    "leverage_enabled": False,
+    "borrowing_enabled": False,
+    "third_party_funds_enabled": False,
+    "owner_approval_required": True,
+    "fail_closed": True,
+}
 
 
 def load_treasury_policy() -> dict[str, Any]:
-    path = _policy_path()
-    sig = _policy_sig_path()
-    if not path.exists() or not sig.exists():
-        return ensure_treasury_policy()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        expected = sig.read_text(encoding="utf-8").strip()
-    except (OSError, ValueError) as exc:
-        raise PermissionError(f"Treasury policy unreadable; failing closed: {exc}") from exc
-    if not isinstance(data, dict) or _hash(data) != expected:
-        secure.audit("scrooge_treasury_policy_tamper", {"path": str(path)})
-        raise PermissionError("Treasury policy integrity verification failed (hash mismatch).")
-    return data
+    """Return the built-in default or the policy that the owner signed. Anything else is refused."""
+    return scrooge_policy.load(POLICY_NAME, DEFAULT_TREASURY_POLICY, FIXED_TREASURY_RULES)
 
 
-def update_treasury_policy(
-    updates: dict[str, Any],
-    *,
-    caller: str = "scrooge",
-    owner_authorized: bool = False,
-) -> dict[str, Any]:
-    if caller.lower() in ("scrooge", "ai", "agent", "llm", "model") or not owner_authorized:
-        secure.audit("scrooge_treasury_policy_modify_blocked", {"caller": caller})
-        raise PermissionError("Scrooge and AI models cannot modify the owner-controlled treasury policy.")
-    cur = load_treasury_policy()
-    merged = {**cur, **updates}
-    # Non-negotiable invariants for this phase
-    merged["live_trading_enabled"] = False
-    merged["automatic_deposits_enabled"] = False
-    merged["automatic_withdrawals_enabled"] = False
-    merged["automatic_transfers_enabled"] = False
-    merged["margin_enabled"] = False
-    merged["leverage_enabled"] = False
-    merged["borrowing_enabled"] = False
-    merged["third_party_funds_enabled"] = False
-    merged["owner_approval_required"] = True
-    merged["fail_closed"] = True
+def update_treasury_policy(updates: dict[str, Any], *, owner_passphrase: str = "") -> dict[str, Any]:
+    return scrooge_policy.update(POLICY_NAME, DEFAULT_TREASURY_POLICY, FIXED_TREASURY_RULES, updates, owner_passphrase)
 
-    path = _policy_path()
-    sig = _policy_sig_path()
-    for p in (path, sig):
-        if p.exists() and os.name == "posix":
-            try:
-                os.chmod(p, stat.S_IWUSR | stat.S_IRUSR)
-            except OSError:
-                pass
-    path.write_text(_canonical(merged), encoding="utf-8")
-    sig.write_text(_hash(merged), encoding="utf-8")
-    if os.name == "posix":
-        try:
-            os.chmod(path, stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
-            os.chmod(sig, stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
-        except OSError:
-            pass
-    secure.audit("scrooge_treasury_policy_updated", {"version": merged.get("version")})
-    return merged
+
+def reset_treasury_policy(*, owner_passphrase: str = "") -> dict[str, Any]:
+    return scrooge_policy.reset(POLICY_NAME, DEFAULT_TREASURY_POLICY, owner_passphrase)
 
 
 def init_db(mem) -> None:
@@ -305,17 +239,16 @@ def record_owner_withdrawal(
     destination: str,
     owner_identity: str,
     account_location: str,
-    owner_authorized: bool = False,
+    owner_passphrase: str = "",
     tx_date: str | None = None,
 ) -> dict[str, Any]:
     """Record an owner-authorized withdrawal separately (never classified as an investment loss)."""
     domains.check_domain_access(cfg, "finance", write=False)
-    if not owner_authorized:
-        raise PermissionError("Owner-authorized withdrawal requires explicit owner authorization.")
     init_db(mem)
     amt = _dec(amount_usd, allow_zero=False)
     d = tx_date or dt.date.today().isoformat()
     dt.date.fromisoformat(d)
+    owner_auth.require_owner(owner_passphrase, "scrooge_owner_withdrawal")
     now_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     with mem._lock, mem.db:
         mem.db.execute(
@@ -325,7 +258,7 @@ def record_owner_withdrawal(
                VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
             (str(tx_id).strip()[:80], d, "withdrawal", str(amt), "USD", str(destination)[:100], "settled", str(owner_identity)[:100], str(account_location)[:120], 0, now_iso),
         )
-    scrooge_audit.record_audit(mem, "owner_withdrawal", {"tx_id": tx_id, "amount_usd": str(amt)})
+    scrooge_audit.record_audit(mem, "owner_withdrawal", {"tx_id": tx_id, "amount_usd": str(amt)}, actor="owner")
     return {"tx_id": tx_id, "kind": "withdrawal", "amount_usd": str(amt), "classified_as_loss": False}
 
 

@@ -61,7 +61,7 @@ def create_recurring_stream(
     ownership_verified: bool = False,
     license_verified: bool = False,
     contributor_rights_verified: bool = False,
-    owner_approved_monetization: bool = False,
+    owner_passphrase: str = "",
 ) -> dict[str, Any]:
     domains.check_domain_access(cfg, "finance", write=False)
     scrooge_products.validate_product_ip(
@@ -71,7 +71,7 @@ def create_recurring_stream(
         ownership_verified=ownership_verified,
         license_verified=license_verified,
         contributor_rights_verified=contributor_rights_verified,
-        owner_approved_monetization=owner_approved_monetization,
+        owner_passphrase=owner_passphrase,
     )
     init_db(mem)
     sid = f"rec-{secrets.token_hex(5)}"

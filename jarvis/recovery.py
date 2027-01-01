@@ -24,6 +24,42 @@ def backup(memory):
     return name
 
 
+def _table(db, name):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone():
+        return []
+    cursor = db.execute(f'SELECT * FROM "{name}"')
+    columns = [column[0] for column in cursor.description]
+    return [dict(zip(columns, row)) for row in cursor.fetchall()]
+
+
+_SAFETY_TABLES = ("scrooge_circuit_state", "scrooge_spending", "scrooge_spending_limits")
+
+
+def _financial_safety(db):
+    return {name: _table(db, name) for name in _SAFETY_TABLES}
+
+
+def _keep_financial_safety(db, before):
+    """An older backup must not end a freeze, free spent money, raise a limit, or bring back an approval."""
+    from decimal import Decimal
+    from . import scrooge_circuit_breaker
+    for row in before["scrooge_circuit_state"]:
+        restored = db.execute("SELECT state, kill_switch_active FROM scrooge_circuit_state WHERE id=1").fetchone()
+        state, kill = restored or (row["state"], 0)
+        db.execute("INSERT OR REPLACE INTO scrooge_circuit_state (id, state, kill_switch_active, incident_reason, updated_at)"
+                   " VALUES (1,?,?,?,?)", (scrooge_circuit_breaker.stricter(row["state"], state),
+                                           int(bool(row["kill_switch_active"] or kill)), row["incident_reason"], row["updated_at"]))
+    for row in before["scrooge_spending"]:
+        names = ", ".join(row)
+        db.execute(f"INSERT OR REPLACE INTO scrooge_spending ({names}) VALUES ({','.join('?' for _ in row)})", tuple(row.values()))
+    for row in before["scrooge_spending_limits"]:
+        restored = db.execute("SELECT limit_usd FROM scrooge_spending_limits WHERE category=?", (row["category"],)).fetchone()
+        lower = min([row["limit_usd"]] + ([restored[0]] if restored else []), key=Decimal)
+        db.execute("UPDATE scrooge_spending_limits SET limit_usd=? WHERE category=?", (lower, row["category"]))
+    if _table(db, "scrooge_approvals"):
+        db.execute("UPDATE scrooge_approvals SET status='revoked' WHERE status IN ('pending','approved')")
+
+
 def restore(memory, name):
     if not isinstance(name, str) or Path(name).name != name or not name.startswith('Jarvis ') or not name.endswith('.db'):
         raise ValueError('Select a Jarvis backup from this PC.')
@@ -59,11 +95,13 @@ def restore(memory, name):
                 contents[table] = source.execute(f'SELECT * FROM "{table}"').fetchall()
         rescue = backup(memory)
         with memory._lock, memory.db:
+            before = _financial_safety(memory.db)
             for table, rows in contents.items():
                 memory.db.execute(f'DELETE FROM "{table}"')
                 if rows:
                     placeholders = ','.join('?' for _ in rows[0])
                     memory.db.executemany(f'INSERT INTO "{table}" VALUES ({placeholders})', rows)
+            _keep_financial_safety(memory.db, before)
         return rescue
     except sqlite3.DatabaseError as error:
         raise ValueError('The backup could not be read or restored.') from error

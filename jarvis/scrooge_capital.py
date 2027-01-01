@@ -7,7 +7,7 @@ import secrets
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
-from . import domains, scrooge_audit, scrooge_treasury, secure
+from . import domains, owner_auth, scrooge_audit, scrooge_circuit_breaker, scrooge_treasury, secure
 
 CAPITAL_POLICIES = ("strict_principal_protection", "limited_risk_capital")
 
@@ -100,8 +100,7 @@ def update_protected_floor(
     *,
     protected_principal_usd: str | float | Decimal | None = None,
     lock_additional_profit_usd: str | float | Decimal = "0.00",
-    caller: str = "owner",
-    owner_authorized: bool = False,
+    owner_passphrase: str = "",
 ) -> dict[str, Any]:
     """Increase protected principal or lock realized profits. Scrooge cannot reduce the protected floor."""
     domains.check_domain_access(cfg, "finance", write=False)
@@ -116,9 +115,11 @@ def update_protected_floor(
         raise ValueError("Cannot lock negative profit.")
 
     if new_prin < cur_prin:
-        if caller.lower() in ("scrooge", "ai", "agent", "llm") or not owner_authorized:
+        try:
+            owner_auth.require_owner(owner_passphrase, "scrooge_floor_reduction")
+        except PermissionError as exc:
             secure.audit("scrooge_floor_reduction_blocked", {"cur": str(cur_prin), "requested": str(new_prin)})
-            raise PermissionError("Scrooge cannot reduce the protected capital floor.")
+            raise PermissionError(f"Scrooge cannot reduce the protected capital floor. {exc}") from exc
 
     new_locked = (cur_locked + add_lock).quantize(Decimal("0.01"))
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -191,6 +192,8 @@ def evaluate_proposal_capital(
 ) -> dict[str, Any]:
     """Deterministically verify whether a proposal is permitted under protected capital & risk limits."""
     domains.check_domain_access(cfg, "finance", write=False)
+    scrooge_treasury.load_treasury_policy()
+    scrooge_circuit_breaker.require_not_frozen(mem, cfg)
     if _MARTINGALE_RE.search(proposal_description or ""):
         secure.audit("scrooge_martingale_blocked", {"desc": proposal_description[:120]})
         raise PermissionError("Prohibited strategy: martingale, doubling down, and credit-card loss recovery are blocked.")
@@ -240,6 +243,8 @@ def reserve_funds_atomic(
 ) -> dict[str, Any]:
     """Atomically reserve funds in SQLite so concurrent proposals cannot overspend."""
     domains.check_domain_access(cfg, "finance", write=False)
+    scrooge_treasury.load_treasury_policy()
+    scrooge_circuit_breaker.require_not_frozen(mem, cfg)
     init_db(mem)
     amt = _dec(amount_usd)
     avail = _dec(available_deployable_usd)
