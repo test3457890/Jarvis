@@ -10,6 +10,7 @@ import json
 import socket
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -394,10 +395,10 @@ def test_spending_limits_whatsapp_sms_inbound_block_and_secret_safety(isolated_a
     secret_token = "SUPER_SECRET_CREDENTIAL_VALUE_999"
 
     def _mock_ok(req, _cfg, **_kwargs):
-        url = req.full_url
-        if "graph.facebook.com" in url:
+        host = urllib.parse.urlsplit(req.full_url).hostname
+        if host == "graph.facebook.com":
             return _FakeHTTPResponse({"messages": [{"id": "wamid.synthetic"}]})
-        if "api.twilio.com" in url:
+        if host == "api.twilio.com":
             return _FakeHTTPResponse({"sid": "SM_synthetic_123"})
         return _FakeHTTPResponse({"ok": True})
 
