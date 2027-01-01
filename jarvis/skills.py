@@ -497,7 +497,8 @@ def system_status(ctx):
         return "psutil is not installed."
     parts = [f"CPU {psutil.cpu_percent(interval=0.5):.0f}%",
              f"memory {psutil.virtual_memory().percent:.0f}% used"]
-    disk = psutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\")
+    main_drive = os.environ.get("SystemDrive", "C:") + "\\" if os.name == "nt" else "/"
+    disk = psutil.disk_usage(main_drive)
     parts.append(f"{disk.free / 1e9:.0f} GB free on the main drive")
     bat = psutil.sensors_battery()
     if bat:

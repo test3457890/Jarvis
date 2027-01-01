@@ -52,3 +52,19 @@ def test_briefing_setup_rejects_bad_values(isolated_app, monkeypatch):
         assert result['briefing_time'] == '10:15' and not result['briefing_enabled'] and not result['briefing_speak']
     finally:
         app.memory.db.close()
+
+
+@pytest.mark.parametrize(('os_name', 'environment', 'expected'), [
+    ('posix', {}, '/'),
+    ('nt', {'SystemDrive': 'D:'}, 'D:\\'),
+    ('nt', {}, 'C:\\'),
+])
+def test_system_status_reads_the_main_drive_of_this_system(monkeypatch, os_name, environment, expected):
+    import psutil
+    asked = []
+    monkeypatch.setattr(skills, 'os', SimpleNamespace(name=os_name, environ=environment))
+    monkeypatch.setattr(psutil, 'cpu_percent', lambda interval=None: 1)
+    monkeypatch.setattr(psutil, 'sensors_battery', lambda: None, raising=False)
+    monkeypatch.setattr(psutil, 'disk_usage', lambda path: asked.append(path) or SimpleNamespace(free=5e9))
+    assert '5 GB free on the main drive' in skills.system_status(None)
+    assert asked == [expected]

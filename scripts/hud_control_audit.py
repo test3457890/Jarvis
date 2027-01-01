@@ -509,9 +509,14 @@ def audit(app, cfg, code, files, url):
         @check("Read briefing", "Briefing mode, click", "briefing reply appears")
         def _():
             page.locator("#mode").select_option("briefing")
+            replies = page.locator("#log .jarvis").count()
             page.get_by_role("button", name="Read briefing").click()
-            expect(last_reply(page)).not_to_have_text("Of course.")
+            expect(page.locator("#log .jarvis")).to_have_count(replies + 1, timeout=15000)
+            expect(page.locator("#stream-draft")).to_be_hidden(timeout=15000)
+            assert app._turn_lock.acquire(timeout=10)
+            app._turn_lock.release()
             text = last_reply(page).inner_text()
+            assert "failed" not in text.lower(), text[:200]
             page.locator("#mode").select_option("everyday")
             return text[:80]
 
