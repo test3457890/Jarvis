@@ -1,5 +1,6 @@
 """Daily briefing time, mute and replay controls."""
 import datetime
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -60,11 +61,12 @@ def test_briefing_setup_rejects_bad_values(isolated_app, monkeypatch):
     ('nt', {}, 'C:\\'),
 ])
 def test_system_status_reads_the_main_drive_of_this_system(monkeypatch, os_name, environment, expected):
-    import psutil
     asked = []
     monkeypatch.setattr(skills, 'os', SimpleNamespace(name=os_name, environ=environment))
-    monkeypatch.setattr(psutil, 'cpu_percent', lambda interval=None: 1)
-    monkeypatch.setattr(psutil, 'sensors_battery', lambda: None, raising=False)
-    monkeypatch.setattr(psutil, 'disk_usage', lambda path: asked.append(path) or SimpleNamespace(free=5e9))
+    monkeypatch.setitem(sys.modules, 'psutil', SimpleNamespace(
+        cpu_percent=lambda interval=None: 1,
+        virtual_memory=lambda: SimpleNamespace(percent=1),
+        sensors_battery=lambda: None,
+        disk_usage=lambda path: asked.append(path) or SimpleNamespace(free=5e9)))
     assert '5 GB free on the main drive' in skills.system_status(None)
     assert asked == [expected]
