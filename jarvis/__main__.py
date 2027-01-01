@@ -5,15 +5,20 @@
     python -m jarvis setup      your name, Canvas, email (secrets are encrypted)
     python -m jarvis doctor     check that everything is installed
     python -m jarvis briefing   speak a briefing and exit
+    python -m jarvis owner-setup      set the owner passphrase (owner-change and owner-reset replace it)
+    python -m jarvis secrets-recover  restore saved credentials that cannot be read
 """
 import argparse
+import contextlib
 import datetime as dt
 import getpass
+import json
 import os
 import re
 import secrets
 import signal
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -23,7 +28,7 @@ from . import platform_compat, pc_health, session_state, scrooge, watchdog
 from . import (
     agents, appactions, assistants, bgtasks, browser_auto, clipboard, cloudprovider, companion, config, connections, connectors,
     desktop, documents, domains, extensions, fastpath, filejobs, geospatial, hardware, images, localprovider,
-    macros, mcp_client, memextract, monitors, net, nomad, planner, pro_workspace, providers, recovery, secure,
+    macros, mcp_client, memextract, monitors, net, nomad, owner_auth, planner, pro_workspace, providers, recovery, secure,
     sentinel, setupwizard, skills, speech_engines, telemetry, undo, voice_profile, watchchecks, workflows,
 )
 from . import visual_events, vision
@@ -75,6 +80,8 @@ class App:
             print(f"[extensions] {error}")
         self.brain.ctx.on_pending = lambda p: self.emit(
             "pending", {"text": p["preview"], "id": p["id"]} if p else None)
+        # An edited or restored settings file must not end an incident lockdown.
+        self._keep_contained()
         self.speaker = None
         self.listener = None
         self.voice_error = ""
@@ -112,6 +119,7 @@ class App:
                 "voice_available": self.listener is not None, "voice_error": self.voice_error,
                 "voice_input_mode": self.cfg.get("voice_input_mode", "wake"),
                 "lockdown": bool(self.cfg.get("lockdown")),
+                "incident": bool(self.cfg.get("lockdown")) and self._incident_active(),
                 "internet": bool(self.cfg.get("allow_internet_tools")),
                 "web_search": bool(self.cfg.get("allow_web_search") and secure.has_secret("brave_search_key")),
                 "image_generator": bool(net.local_image_endpoint(self.cfg.get("image_generation_url"))),
@@ -156,7 +164,7 @@ class App:
 
     def connections_operation(self, data=None):
         if data is not None:
-            with self.brain._lock, self._settings_lock:
+            with self.brain._lock, self._settings_guard():
                 if self.cfg.get('lockdown'):
                     raise ValueError('Turn off Lockdown to change connections.')
                 service = data.get('service')
@@ -212,6 +220,31 @@ class App:
             )
         return self._sentinel_shield
 
+    def _incident_active(self):
+        """True while Sentinel contains an incident. Only owner recovery may end that."""
+        from . import sentinel_shield
+        if self._sentinel_shield is None and not sentinel_shield.database_path().exists():
+            return False
+        try:
+            return self._get_sentinel_shield().containment_active()
+        except (OSError, sqlite3.Error):
+            return True  # An unreadable incident record keeps the protection on.
+
+    def _keep_contained(self):
+        if self._incident_active() and not (self.cfg.get("lockdown") and not self.cfg.get("allow_internet_tools")):
+            self.cfg["lockdown"] = True
+            self.cfg["allow_internet_tools"] = False
+            config.save(self.cfg)
+
+    @contextlib.contextmanager
+    def _settings_guard(self):
+        """Change settings one at a time. A change that began before an incident cannot undo its lockdown."""
+        with self._settings_lock:
+            try:
+                yield
+            finally:
+                self._keep_contained()
+
     def security_operation(self, include_nomad=False, live_port=None):
         return sentinel.audit_posture(self.cfg, include_nomad=include_nomad, live_port=live_port)
 
@@ -227,7 +260,7 @@ class App:
         }
 
     def mcp_operation(self, data=None):
-        with self.brain._lock, self._settings_lock:
+        with self.brain._lock, self._settings_guard():
             if data is not None:
                 action = data.get("action")
                 if action == "save":
@@ -245,7 +278,7 @@ class App:
             return {"servers": mcp_client.list_servers(self.cfg), "capabilities": mcp_client.CAPABILITIES}
 
     def feeds_operation(self, data=None):
-        with self.brain._lock, self._settings_lock:
+        with self.brain._lock, self._settings_guard():
             if data is not None:
                 action = data.get("action")
                 if action == "add":
@@ -301,7 +334,7 @@ class App:
             return {"active": self.brain.conversation_id, "conversations": self.memory.list_conversations()}
 
     def projects_operation(self, data=None):
-        with self.brain._lock, self._settings_lock:
+        with self.brain._lock, self._settings_guard():
             if data is not None:
                 if self.cfg.get("lockdown"):
                     raise ValueError("Turn off Lockdown to modify projects.")
@@ -401,7 +434,7 @@ class App:
             self.session.offer=None
         elif action=="resume":
             offer=self.session.offer or {}
-            with self.brain._lock,self._settings_lock:
+            with self.brain._lock,self._settings_guard():
                 if offer.get("mode") in config.MODES:self.cfg["mode"]=offer["mode"]
                 if offer.get("assistant_setting") in assistants.CHOICES:self.cfg["assistant"]=offer["assistant_setting"]
                 cid=offer.get("conversation_id")
@@ -439,7 +472,7 @@ class App:
 
     def models_operation(self, data=None):
         """Inspect locally installed Ollama models and assign one to an assistant role."""
-        with self.brain._lock, self._settings_lock:
+        with self.brain._lock, self._settings_guard():
             installed = setupwizard.installed_ollama(self.cfg)
             if data is not None:
                 if self.cfg.get('lockdown'):
@@ -463,7 +496,7 @@ class App:
                     'note': 'Only approved model names are selectable; runtime RAM/VRAM fit is estimated, not guaranteed.'}
 
     def provider_operation(self, data=None):
-        with self.brain._lock, self._settings_lock:
+        with self.brain._lock, self._settings_guard():
             extra = {}
             if data is not None:
                 if data.get("action") == "save":
@@ -502,8 +535,13 @@ class App:
                     "stream":bool(self.cfg.get("local_chat_stream", False)), **extra}
 
     def toggle(self, what):
-        with self._settings_lock:
+        with self._settings_guard():
             return self._toggle(what)
+
+    def _refuse_during_incident(self, action, *, loosens):
+        if loosens and self._incident_active():
+            secure.audit("lockdown_release_blocked", {"action": action})
+            raise PermissionError(f"Sentinel is containing an incident, so JARVIS cannot {action}. Use owner recovery in the Sentinel panel.")
 
     def _toggle(self, what):
         if what == "speak":
@@ -516,9 +554,11 @@ class App:
                 self.listener.pause()
                 self.emit("heard", "")
         elif what == "internet":
+            self._refuse_during_incident("turn on the internet", loosens=not self.cfg.get("allow_internet_tools"))
             self.cfg["allow_internet_tools"] = not self.cfg.get("allow_internet_tools")
             config.save(self.cfg)
         elif what == "lockdown":
+            self._refuse_during_incident("turn off Lockdown", loosens=bool(self.cfg.get("lockdown")))
             self.cfg["lockdown"] = not self.cfg.get("lockdown")
             config.save(self.cfg)
             if self.cfg["lockdown"] and self.brain.ctx.pending:
@@ -542,7 +582,7 @@ class App:
             from .voice import installed_voice_names
             if not isinstance(value, str) or (value and value not in installed_voice_names()):
                 raise ValueError("Choose an installed system voice or Automatic.")
-            with self.brain._lock, self._settings_lock:
+            with self.brain._lock, self._settings_guard():
                 config.save({**self.cfg, key: value})
                 self.cfg[key] = value
                 state = self.state()
@@ -554,7 +594,7 @@ class App:
             raise ValueError("Set your local Piper voice model in Jarvis setup first.")
         if key == "tuki_voice_choice" and value == "piper" and not self.cfg.get("tuki_piper_model"):
             raise ValueError("Set TUKI's Piper voice model in setup first.")
-        with self.brain._lock, self._settings_lock:
+        with self.brain._lock, self._settings_guard():
             config.save({**self.cfg, key: value})
             self.cfg[key] = value
             if key == "voice_input_mode" and self.listener:
@@ -701,7 +741,7 @@ class App:
                 self._stream_spoken += consumed
 
     def settings_operation(self, data=None):
-        with self.brain._lock, self._settings_lock:
+        with self.brain._lock, self._settings_guard():
             if data is not None:
                 if self.cfg.get("lockdown"):
                     raise ValueError("Turn off Lockdown to change setup.")
@@ -814,7 +854,7 @@ class App:
         """Explicitly grant one existing local Git repository as the coding workspace."""
         from pathlib import Path
         from . import coder
-        with self.brain._lock, self._settings_lock:
+        with self.brain._lock, self._settings_guard():
             if data is not None:
                 if self.cfg.get('lockdown'):
                     raise ValueError('Turn off Lockdown to change the coding workspace.')
@@ -939,7 +979,7 @@ class App:
             return {"stopped": appactions.stop_all(), "running": appactions.running()}
         if self.cfg.get("lockdown") or self.cfg.get("mode") == "talk":
             raise ValueError("App actions are unavailable in Talk or Lockdown.")
-        with self.brain._lock, self._settings_lock:
+        with self.brain._lock, self._settings_guard():
             if action == "save":
                 items = data.get("actions")
                 if not isinstance(items, list):
@@ -961,7 +1001,7 @@ class App:
         if self.cfg.get("lockdown"):
             raise ValueError("Turn off Lockdown to change extensions.")
         ext_id = str(data.get("id", ""))
-        with self.brain._lock, self._settings_lock:
+        with self.brain._lock, self._settings_guard():
             if data.get("action") == "enable":
                 rows = extensions.set_enabled(self.cfg, ext_id, True, data.get("permissions"))
             elif data.get("action") == "disable":
@@ -985,7 +1025,7 @@ class App:
             raise ValueError("Expected setup choices.")
         if action == "plan":
             return setupwizard.plan(self.cfg, choices)
-        with self.brain._lock, self._settings_lock:
+        with self.brain._lock, self._settings_guard():
             if action == "start":
                 setupwizard.start(self.cfg, choices)
             elif action == "finish":
@@ -1033,7 +1073,7 @@ class App:
             mode = str(data.get("privacy_mode") or "").strip().lower()
             if mode not in providers.PRIVACY_MODES:
                 raise ValueError("Choose local, hybrid, or cloud privacy mode.")
-            with self.brain._lock, self._settings_lock:
+            with self.brain._lock, self._settings_guard():
                 updated = {**self.cfg, "privacy_mode": mode}
                 config.save(updated)
                 self.cfg["privacy_mode"] = mode
@@ -1258,7 +1298,7 @@ class App:
         if action == "save":
             if self.cfg.get("lockdown"):
                 raise ValueError("Turn off Lockdown to change Voice Studio settings.")
-            with self.brain._lock, self._settings_lock:
+            with self.brain._lock, self._settings_guard():
                 updated = dict(self.cfg)
                 prof = str(data.get("profile") or updated.get("voice_performance_profile", "balanced")).strip().lower()
                 if prof not in speech_engines.VOICE_PERFORMANCE_PROFILES:
@@ -1324,7 +1364,7 @@ class App:
         if action == "reset":
             if self.cfg.get("lockdown"):
                 raise ValueError("Turn off Lockdown to reset Voice Studio settings.")
-            with self.brain._lock, self._settings_lock:
+            with self.brain._lock, self._settings_guard():
                 updated = dict(self.cfg)
                 for k in (
                     "voice_performance_profile", "voice_compute_device", "jarvis_speech_engine",
@@ -1506,12 +1546,15 @@ class App:
             return snap
 
         action = str(data.get("action") or "").strip().lower()
+        if action in ("register_identity", "approve_removal") or (action == "decide_pending_action" and data.get("approve") is True):
+            # A flag in the request is not proof, so the owner's passphrase is checked here.
+            owner_auth.require_owner(str(data.get("owner_passphrase") or ""), f"sentinel_{action}")
         if action == "register_identity":
             return shield.register_monitored_identity(
                 identity_type=str(data.get("identity_type") or ""),
                 label=str(data.get("label") or ""),
                 value=str(data.get("value") or ""),
-                owner_authorized=data.get("owner_authorized") is True,
+                owner_authorized=True,
                 authorization_note=str(data.get("authorization_note") or "owner_self"),
             )
         if action == "remove_identity":
@@ -1552,7 +1595,7 @@ class App:
             return shield.approve_removal_request(
                 self.cfg,
                 str(data.get("id") or ""),
-                owner_approved=data.get("owner_approved") is True,
+                owner_approved=True,
                 approve_id_doc=data.get("approve_id_doc") is True,
             )
         if action == "update_removal":
@@ -1593,22 +1636,27 @@ class App:
             res = shield.transition_incident_state(
                 self.cfg,
                 "LOCKDOWN",
-                reason=str(data.get("reason") or "Owner activated Sentinel security kill switch"),
-                actor="owner",
+                reason=str(data.get("reason") or "Security kill switch used in the HUD"),
+                actor="hud",
             )
-            self.emit("state", self.state())
+            self.emit("toggles", self.state())
             return res
         if action == "transition_incident":
-            return shield.transition_incident_state(
+            # Nothing in the request proves who sent it. Recovery works only with a token from owner_recovery_check.
+            res = shield.transition_incident_state(
                 self.cfg,
                 str(data.get("target_state") or ""),
                 reason=str(data.get("reason") or ""),
-                actor=str(data.get("actor") or "owner"),
-                owner_authenticated=data.get("owner_authenticated") is True,
+                actor="hud",
                 recovery_token=str(data.get("recovery_token") or ""),
             )
-        if action == "issue_recovery_challenge":
-            return shield.issue_recovery_challenge(caller_role="owner")
+            self.emit("toggles", self.state())
+            return res
+        if action == "owner_recovery_check":
+            return shield.issue_recovery_challenge(
+                owner_passphrase=str(data.get("owner_passphrase") or ""),
+                target_state=str(data.get("target_state") or ""),
+            )
         if action == "revoke_remote_device":
             return {"revoked": shield.revoke_remote_device(str(data.get("device_id") or ""))}
         if action == "decide_pending_action":
@@ -1617,7 +1665,7 @@ class App:
                 str(data.get("id") or ""),
                 approve=data.get("approve") is True,
                 nonce=str(data.get("nonce") or ""),
-                actor="owner",
+                actor="owner" if data.get("approve") is True else "hud",
             )
         raise ValueError("Unsupported sentinel-shield action.")
 
@@ -1629,8 +1677,9 @@ class App:
             )
         return self._notifications
 
-    def dispatch_notification(self, assistant: str, priority: str, title: str, body: str, *, provider: str | None = None, recipient_id: str | None = None):
-        """Shared assistant entry point into JARVIS Connect notifications."""
+    def dispatch_notification(self, assistant: str, priority: str, title: str, body: str, *, event: str = "review",
+                              values: dict | None = None, provider: str | None = None, recipient_id: str | None = None):
+        """Shared assistant entry point into JARVIS Connect notifications. The title and body stay on this computer."""
         gw = self._get_notifications()
         return gw.send_notification(
             self.cfg,
@@ -1638,6 +1687,8 @@ class App:
             priority=priority,
             title=title,
             body=body,
+            event=event,
+            values=values,
             provider=provider,
             recipient_id=recipient_id,
         )
@@ -1659,6 +1710,10 @@ class App:
             if prov not in notifications.PROVIDER_CATALOG:
                 raise ValueError(f"Unknown notification provider '{prov}'.")
             enabled = bool(data.get("enabled", False))
+            if prov != "local_desktop" and (enabled or data.get("set_default") or data.keys() & {
+                    "monthly_budget_usd", "cost_per_message_usd", "ntfy_server_url"}):
+                # These settings let messages leave this computer or cost money. Turning a provider off needs no passphrase.
+                owner_auth.require_owner(str(data.get("owner_passphrase") or ""), "connect_provider_settings")
             if prov != "local_desktop":
                 provs = dict(self.cfg.get("connect_enabled_providers") or {})
                 provs[prov] = enabled
@@ -1708,7 +1763,7 @@ class App:
                 provider=str(data.get("provider") or ""),
                 label=str(data.get("label") or ""),
                 destination=str(data.get("destination") or ""),
-                owner_approved=data.get("owner_approved") is True,
+                owner_passphrase=str(data.get("owner_passphrase") or ""),
                 metadata=data.get("metadata") if isinstance(data.get("metadata"), dict) else None,
             )
         if action == "verify_recipient":
@@ -1740,6 +1795,8 @@ class App:
                 priority=str(data.get("priority") or "normal"),
                 title=str(data.get("title") or ""),
                 body=str(data.get("body") or ""),
+                event=str(data.get("event") or "review"),
+                values=data.get("values") if isinstance(data.get("values"), dict) else None,
                 provider=data.get("provider"),
                 recipient_id=data.get("recipient_id"),
             )
@@ -1888,7 +1945,7 @@ class App:
     def arbiter_operation(self, data=None):
         """Arbiter hub bridge: status, hash-chained audit logs, approvals, kill switch, and Video MCP."""
         from . import arbiter_bridge
-        with self._settings_lock:
+        with self._settings_guard():
             if data is None:
                 return arbiter_bridge.workspace_state(self.cfg)
             action = str(data.get("action") or "").strip().lower()
@@ -2436,6 +2493,8 @@ def doctor(cfg):
         line(True, f"Microphone: {sd.query_devices(kind='input')['name']}")
     except Exception as e:
         line(False, "Microphone found", str(e))
+    line(secure.secrets_status() != "unreadable", "Saved credentials can be read", secure.RECOVER_HINT)
+    line(owner_auth.status()["set_up"], "Owner passphrase for incident recovery", owner_auth.SETUP_HINT, optional=True)
     line(secure.has_secret("canvas_feed_url"), "Canvas connected", "run: .venv\\Scripts\\python.exe -m jarvis setup", optional=True)
     line(secure.has_secret("smtp_password"), "Direct email sending", "optional; drafts work without it", optional=True)
     st = nomad.status(cfg)
@@ -2499,6 +2558,81 @@ def text_chat(app):
             print(f"{assistants.display_name(app.brain.assistant)}: {answer}\n")
 
 
+def _at_terminal():
+    """True when a person can type a hidden passphrase here."""
+    return bool(sys.stdin and sys.stdout and sys.stdin.isatty() and sys.stdout.isatty())
+
+
+def _new_passphrase():
+    first = getpass.getpass("New owner passphrase (hidden): ")
+    if first != getpass.getpass("Type it again: "):
+        raise ValueError("The two passphrases are different. Nothing was changed.")
+    return first
+
+
+def owner_command(command):
+    """Owner sign-in and credential recovery. These need a person at a terminal, so the HUD and AI cannot run them."""
+    if not _at_terminal():
+        print("Run this command yourself in a terminal on this computer.")
+        return 1
+    try:
+        if command == "owner-setup":
+            print("This passphrase protects incident recovery and other owner-only actions. JARVIS cannot look it up.")
+            key = owner_auth.enroll(_new_passphrase())
+            print("\nRecovery key, shown only once. Write it down and keep it away from this computer:\n\n  " + key + "\n")
+            return 0
+        if command == "owner-change":
+            old = getpass.getpass("Current owner passphrase (hidden): ")
+            owner_auth.change_passphrase(old, _new_passphrase())
+            print("The owner passphrase was changed.")
+            return 0
+        if command == "owner-reset":
+            key = getpass.getpass("Recovery key (hidden): ")
+            owner_auth.reset_with_recovery_key(key, _new_passphrase())
+            print("The owner passphrase was changed.")
+            return 0
+        status = secure.secrets_status()
+        if status != "unreadable":
+            print("The saved credentials are readable. Nothing needs recovery.")
+            return 0
+        try:
+            result = secure.recover_secrets()
+        except secure.SecretsUnreadableError as error:
+            print(f"{error}\nYou can start with no saved credentials. The unreadable files are kept.")
+            if input("Type START EMPTY to continue: ").strip() != "START EMPTY":
+                print("Nothing was changed.")
+                return 1
+            result = secure.recover_secrets(start_empty=True)
+        print("Credentials restored from the backup." if result["result"] == "restored" else "Saved credentials are now empty. Add them again with setup.")
+        if result["kept"]:
+            print(f"Unreadable files kept in {secure.SECRETS_PATH.parent}: {result['kept']}")
+        return 0
+    except (PermissionError, ValueError, OSError) as error:
+        print(str(error))
+        return 1
+
+
+def open_evidence(name):
+    """List saved incident evidence, or show one file after the owner passphrase."""
+    from . import sentinel_shield
+    shield = sentinel_shield.SentinelShield()
+    try:
+        if not name:
+            for item in shield.list_evidence():
+                print(f"{item['name']}  {item['ts']}  {item['state']}  ({item['protection']})")
+            return 0
+        if not _at_terminal():
+            print("Run this command yourself in a terminal on this computer.")
+            return 1
+        print(json.dumps(shield.open_evidence(name, owner_passphrase=getpass.getpass("Owner passphrase (hidden): ")), indent=2))
+        return 0
+    except (PermissionError, ValueError, OSError) as error:
+        print(str(error))
+        return 1
+    finally:
+        shield.close()
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "collective-memory":
@@ -2514,6 +2648,8 @@ def main(argv=None):
         from . import github_privacy, sentinel_shield
         cfg = config.load()
         sub = argv[1] if len(argv) > 1 else "status"
+        if sub == "evidence":
+            return open_evidence(argv[2] if len(argv) > 2 else "")
         if sub == "scan-staged":
             target = _Path(argv[2] if len(argv) > 2 else ".").resolve()
             report = github_privacy.scan_workspace_privacy(target, scan_history_commits=0)
@@ -2535,6 +2671,8 @@ def main(argv=None):
         finally:
             shield.close()
         return 0
+    if argv and argv[0] in ("owner-setup", "owner-change", "owner-reset", "secrets-recover"):
+        return owner_command(argv[0])
     if argv and argv[0] in ("reference", "knowledge"):
         from . import reference, knowledge
         return (reference if argv[0] == "reference" else knowledge).cli(argv[1:])

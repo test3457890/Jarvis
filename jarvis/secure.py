@@ -2,13 +2,19 @@
 
 - Secrets (Canvas token, email password...) are encrypted with Windows DPAPI, so only
   your Windows account on this PC can read them. They never go in config.json.
+- If the encrypted file cannot be read, nothing is changed. Requests for a secret fail, and
+  the file stays as it is until the owner runs `python -m jarvis secrets-recover`.
 - Every action that touches the outside world or changes your PC is written to an
   audit log you can read: %APPDATA%\\Jarvis\\actions.log
 """
+import base64
+import contextlib
 import ctypes
 import ctypes.wintypes as wt
 import json
+import os
 import re
+import secrets
 import threading
 import time
 
@@ -17,6 +23,10 @@ from .config import APP_DIR
 SECRETS_PATH = APP_DIR / "secrets.bin"
 AUDIT_PATH = APP_DIR / "actions.log"
 _lock = threading.Lock()
+
+
+class SecretsUnreadableError(PermissionError):
+    """The encrypted credentials exist but cannot be read. They must not be replaced or treated as empty."""
 
 
 class _Blob(ctypes.Structure):
@@ -47,13 +57,94 @@ def _dpapi(data: bytes, encrypt: bool) -> bytes:
         ctypes.windll.kernel32.LocalFree(ctypes.cast(out.pbData, ctypes.c_void_p))
 
 
+def _backup_path():
+    return SECRETS_PATH.with_name("secrets.backup.bin")
+
+
+@contextlib.contextmanager
+def _secrets_lock():
+    """One writer at a time, also across processes (setup can run while the HUD is open)."""
+    with _lock:
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+        with open(SECRETS_PATH.with_name("secrets.lock"), "a+b") as handle:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                if os.name == "nt":
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def _decode(raw: bytes) -> dict:
+    data = json.loads(_dpapi(raw, encrypt=False).decode())
+    if not isinstance(data, dict):
+        raise ValueError("The credential file does not hold a list of names and values.")
+    return data
+
+
+def _read(path) -> dict | None:
+    """Return the credentials in this file, or None when it is missing or unreadable."""
+    try:
+        return _decode(path.read_bytes())
+    except Exception:
+        return None
+
+
 def _load() -> dict:
     if not SECRETS_PATH.exists():
+        if _backup_path().exists():
+            raise SecretsUnreadableError(f"The saved credentials are missing, but a backup exists. {RECOVER_HINT}")
         return {}
+    data = _read(SECRETS_PATH)
+    if data is None:
+        raise SecretsUnreadableError(f"The saved credentials could not be decrypted. Nothing was changed. {RECOVER_HINT}")
+    return data
+
+
+RECOVER_HINT = "Run 'python -m jarvis secrets-recover' in a terminal."
+
+
+def write_atomic(path, data: bytes) -> None:
+    """Replace a file in one step. A crash leaves either the old file or the new one, never part of one."""
+    temporary = path.with_name(f"{path.name}.{secrets.token_hex(4)}.tmp")
     try:
-        return json.loads(_dpapi(SECRETS_PATH.read_bytes(), encrypt=False).decode())
-    except Exception:
-        return {}
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        for attempt in range(5):
+            try:
+                os.replace(temporary, path)
+                break
+            except PermissionError:  # Windows, while another program briefly holds the file.
+                if attempt == 4:
+                    raise
+                time.sleep(0.02)
+        if os.name != "nt":
+            folder = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(folder)
+            finally:
+                os.close(folder)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _save(data: dict) -> None:
+    raw = _dpapi(json.dumps(data).encode(), encrypt=True)
+    if _decode(raw) != data:
+        raise OSError("The new credentials could not be read back, so the old ones were kept.")
+    write_atomic(SECRETS_PATH, raw)
+    # The backup holds the same values. A removed credential must not stay in an older copy.
+    write_atomic(_backup_path(), raw)
 
 
 def get_secret(name: str, default: str = "") -> str:
@@ -62,18 +153,68 @@ def get_secret(name: str, default: str = "") -> str:
 
 
 def set_secret(name: str, value: str) -> None:
-    with _lock:
+    with _secrets_lock():
         data = _load()
         if value:
             data[name] = value
         else:
             data.pop(name, None)
-        APP_DIR.mkdir(parents=True, exist_ok=True)
-        SECRETS_PATH.write_bytes(_dpapi(json.dumps(data).encode(), encrypt=True))
+        _save(data)
 
 
 def has_secret(name: str) -> bool:
-    return bool(get_secret(name))
+    """True when the credential can be used. Unreadable storage counts as no credential, so nothing connects."""
+    try:
+        return bool(get_secret(name))
+    except SecretsUnreadableError:
+        return False
+
+
+def secrets_status() -> str:
+    """Return ok, empty, or unreadable."""
+    try:
+        with _lock:
+            return "ok" if _load() else "empty"
+    except SecretsUnreadableError:
+        return "unreadable"
+
+
+def recover_secrets(*, start_empty: bool = False) -> dict:
+    """Replace unreadable credentials with the backup. The unreadable file is kept under a new name."""
+    with _secrets_lock():
+        if SECRETS_PATH.exists() and _read(SECRETS_PATH) is not None:
+            return {"result": "already_readable", "kept": ""}
+        data = _read(_backup_path())
+        if data is None:
+            if not start_empty:
+                raise SecretsUnreadableError("The backup cannot be read either. Nothing was changed.")
+            data = {}
+        kept = []
+        for path in (SECRETS_PATH, _backup_path()):
+            if path.exists() and _read(path) is None:
+                copy = path.with_name(f"{path.stem}.unreadable-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}.bin")
+                write_atomic(copy, path.read_bytes())
+                kept.append(copy.name)
+        _save(data)
+    audit("credentials_recovered", {"count": len(data), "kept": kept})
+    return {"result": "restored" if data else "started_empty", "kept": ", ".join(kept)}
+
+
+def protect(text: str) -> str:
+    """Encrypt private text for storage in a local database, for this operating system account only."""
+    try:
+        return "dpapi:" + base64.b64encode(_dpapi(text.encode("utf-8"), encrypt=True)).decode("ascii")
+    except (AttributeError, OSError) as exc:
+        raise PermissionError("Encrypted storage is not available on this system, so nothing was saved.") from exc
+
+
+def unprotect(stored: str) -> str:
+    if not str(stored).startswith("dpapi:"):
+        raise PermissionError("This private value is not encrypted. Remove it and add it again.")
+    try:
+        return _dpapi(base64.b64decode(stored[6:]), encrypt=False).decode("utf-8")
+    except Exception as exc:
+        raise PermissionError("This private value could not be decrypted, so it was not used.") from exc
 
 
 def audit(action: str, detail) -> None:
@@ -150,6 +291,17 @@ _ACTIVITY_NAMES = {
     'connect_budget_blocked': 'Notification blocked by spending limit',
     'connect_inbound_command_blocked': 'Inbound remote command blocked',
     'connect_external_disabled_all': 'All external notifications disabled',
+    'owner_auth_set_up': 'Owner passphrase set up',
+    'owner_auth_passed': 'Owner passphrase accepted',
+    'owner_auth_failed': 'Wrong owner passphrase entered',
+    'owner_auth_locked': 'Owner passphrase checks paused after wrong guesses',
+    'owner_auth_passphrase_changed': 'Owner passphrase changed',
+    'credentials_recovered': 'Saved credentials recovered from backup',
+    'lockdown_release_blocked': 'Lockdown release blocked during an incident',
+    'sentinel_evidence_opened': 'Incident evidence opened by the owner',
+    'sentinel_vault_backup_restored': 'Identity vault backup restored',
+    'sentinel_vault_restore_undone': 'Identity vault restore undone',
+    'hud_auth_failures': 'Repeated HUD requests without a valid session',
 }
 
 

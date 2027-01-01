@@ -103,7 +103,7 @@ pub fn is_sensitive_path(path: &str) -> bool {
     let lower = path.replace('\\', "/").to_ascii_lowercase();
     let blocked_tokens = [
         "/.ssh/", "/.gnupg/", "/.aws/", "/.kube/",
-        "secrets.bin", "id_rsa", "id_ed25519",
+        "secrets.bin", "secrets.backup.bin", "owner.db", "encrypted_evidence", "id_rsa", "id_ed25519",
         "/google/chrome/user data", "/microsoft/edge/user data",
         "/.env", ".pem", ".key", ".vault",
         "identity_vault", "vault.records.enc", "sentinel_shield.db", "notifications.db", "incident_state.json",
@@ -307,6 +307,8 @@ corrupted line
     #[test]
     fn protects_sentinel_vault_and_blocks_outbound_ssn() {
         assert!(is_sensitive_path("/home/user/.config/jarvis/identity_vault/vault.records.enc"));
+        assert!(is_sensitive_path("/home/user/.config/jarvis/owner_auth/owner.db"));
+        assert!(is_sensitive_path("/home/user/.config/jarvis/secrets.backup.bin"));
         assert!(is_sensitive_path("C:\\Users\\owner\\AppData\\Roaming\\Jarvis\\sentinel\\sentinel_shield.db"));
         assert!(contains_outbound_ssn_or_secret("lookup 900-00-0000 online"));
         assert!(contains_outbound_ssn_or_secret("token ghp_abcdefghijklmnopqrstuvwxyz1234"));

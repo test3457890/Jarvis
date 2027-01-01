@@ -8,7 +8,7 @@ Sentinel Privacy Shield is JARVIS's strictly defensive, local-first identity pro
 
 ## 1. Identity Monitoring & Limitations
 
-- **Owner-Authorized Only**: Monitoring requires explicit `owner_authorized=True` attestation. Sentinel only tracks owner-approved names/aliases, email addresses, phone numbers, usernames, public social profiles, GitHub identities, public exposure watches, and impersonation watches.
+- **Owner-Authorized Only**: Adding an identity needs the owner passphrase. A flag in the request is not accepted. Sentinel only tracks owner-approved names/aliases, email addresses, phone numbers, usernames, public social profiles, GitHub identities, public exposure watches, and impersonation watches.
 - **No SSN Storage Required**: Storing a Social Security number is **never** required to enable monitoring. `IdentityVault` rejects restricted identifier categories (`full_ssn`, `government_id_document`, `banking_credential`, `account_password`), and `sanitize_outbound_query()` fails closed if a full SSN, payment card number, banking/routing credential, government ID number, or password appears in any outbound query.
 - **Identical Name Collision Guard**: `evaluate_identity_match()` enforces that an identical name match alone (`Alex Rivera == Alex Rivera`) **never** confirms an identity match (`confirmed_match=False`, `confidence="low"`). Multiple corroborating unique attributes (e.g., email, verified handle, profile URL, or verified breach evidence) are required.
 - **No Continuous Protection When Offline or Powered Off**: Sentinel runs locally on this PC. Scheduled checks (`daily_high_priority_breach`, `weekly_digital_footprint`, `monthly_privacy_security_review`, `manual`) are disabled by default and respect Offline Mode, Lockdown, `net.py` allowlists, and PC Health thermal/battery/Active Hours pauses. Outages and missed checks are explicitly recorded and surfaced—never masked.
@@ -56,6 +56,7 @@ Every breach finding records: `source`, `source_verified`, `breach_date`, `affec
   - If no supported OS credential storage backend is available (e.g., headless CI Linux without D-Bus Secret Service), the vault **fails closed** (`VaultBackendUnavailableError`).
 - **Filesystem Isolation**: Refuses initialization or backup inside any Git repository (`.git` ancestor check), cloud synchronization folder (OneDrive, Dropbox, iCloud, Google Drive, Box, MEGA), symlink, or AI memory/Scrooge directory.
 - **Lifecycle Controls**: Owner passphrase authentication, configurable automatic idle lock (`auto_lock_seconds`, default 300s) that zeroes the in-memory DEK, one-time 256-bit offline recovery key, standalone AES-256-GCM encrypted backup/restore, and explicit secure deletion.
+- **Confirmed Restore**: `preview_restore()` shows how many records a backup would add, change, and remove. `restore_encrypted_backup()` needs the confirmation value from that preview, which stops working when the vault or the file changes. The replaced records stay in an encrypted copy, and `undo_restore()` brings them back. Deleting a record also deletes that copy.
 - **AI Isolation Invariant**: `AI_ACCESS_PROHIBITED = True`. Any request with `caller_role != "owner"` raises `VaultAuthError`. No LLM tool exposes vault contents.
 
 ---
@@ -92,8 +93,35 @@ Every breach finding records: `source`, `source_verified`, `breach_date`, `affec
 
 - **Persistent Incident State Machine**:
   `NORMAL` -> `MONITORING` -> `SUSPICIOUS` -> `INCIDENT_CONFIRMED` -> `CONTAINMENT` -> `RECOVERY_REVIEW` -> `LOCKDOWN`
-- **Confirmed Compromise Containment**: Automatically enables Lockdown, pauses external operations, invalidates active HUD sessions (`SessionManager.revoke_all()`), locks the Identity Vault, revokes pending approvals, preserves a minimal AES-256-GCM encrypted evidence snapshot, and sends a redacted owner alert while keeping read-only diagnostics available.
-- **Anti-Self-Unlock Invariant**: Neither Sentinel nor any AI component can reset or downgrade out of `INCIDENT_CONFIRMED`, `CONTAINMENT`, `RECOVERY_REVIEW`, or `LOCKDOWN`. Recovery requires `actor="owner"`, `owner_authenticated=True`, a single-use `issue_recovery_challenge()` token, and passing explicitly through `RECOVERY_REVIEW`.
+- **Confirmed Compromise Containment**: Automatically enables Lockdown, pauses external operations, invalidates active HUD sessions (`SessionManager.revoke_all()`), locks the Identity Vault, revokes pending approvals, preserves a minimal encrypted evidence snapshot, and sends a redacted owner alert while keeping read-only diagnostics available.
+- **Anti-Self-Unlock Invariant**: Nothing can leave `INCIDENT_CONFIRMED`, `CONTAINMENT`, `RECOVERY_REVIEW`, or `LOCKDOWN` without the owner passphrase. A request that says it comes from the owner is not proof.
+- **Lockdown During an Incident**: The Lockdown and Internet buttons cannot loosen protection while an incident is active. JARVIS applies Lockdown again after every settings change and at startup. If the two incident records are damaged or disagree, JARVIS stays locked down.
+- **Evidence**: Evidence is sealed to the owner's public key, so JARVIS can save it but cannot read it back. Without an owner passphrase, the Windows account protects it. Where neither is available, the incident record says that no evidence was saved. Evidence saved by earlier versions used a key that was not kept and cannot be opened.
+
+### Owner Recovery
+
+Set this up before you need it. In a terminal on the JARVIS computer:
+
+1. Run `python -m jarvis owner-setup` and choose a passphrase of at least 12 characters.
+2. Write down the recovery key. It is shown once. Keep it away from the computer.
+
+To end an incident:
+
+1. Open **Sentinel** in the HUD. After the kill switch, reload the page first, because every open page is signed out.
+2. Under **Owner Recovery**, enter a reason and the owner passphrase, then select **Check passphrase**.
+3. Read the exact change, then select **Confirm this change**. The approval works once, for that change only, and for 5 minutes.
+4. Repeat for the second step, from recovery review to normal.
+5. Turn Lockdown off with the Lockdown button when you are ready.
+
+After 5 wrong passphrases JARVIS waits 1 minute, then longer after each further wrong one, up to 1 hour. Restarting does not reset this.
+
+| Command | Use |
+|---|---|
+| `python -m jarvis owner-setup` | Set the owner passphrase, also during an incident |
+| `python -m jarvis owner-change` | Change the passphrase |
+| `python -m jarvis owner-reset` | Set a new passphrase with the recovery key |
+| `python -m jarvis sentinel-shield evidence` | List saved evidence. Add a file name to open it |
+| `python -m jarvis secrets-recover` | Restore saved credentials that cannot be read |
 - **Non-Retaliation**: Sentinel never retaliates, hacks external systems, or interferes with third-party infrastructure.
 - **Authoritative Recovery Playbooks**: Built-in checklists for SSN exposure, email compromise, password leaks, phone exposure, identity impersonation, suspicious credit activity, GitHub credential exposure, and device compromise grounded in:
   - [https://www.identitytheft.gov/](https://www.identitytheft.gov/)
@@ -143,6 +171,7 @@ Mandatory verification gates:
 
 - **Canonical Private Repositories**: During automated CI/agent development on this branch, private repositories `test3457890/Preset-instructions` and `test3457890/update-program` were not accessible via the scoped GitHub integration token (`HTTP 403`); alignment was verified against in-repo `AGENTS.md`, `tools/portfolio-update/`, and `.github/workflows/portfolio-updater.yml`. Maintainers with private access should cross-check against those canonical repos before merge.
 - **Native OS Credential Backends**: Windows DPAPI, macOS Keychain, and desktop Linux Secret Service paths require native OS verification on target hardware; headless Linux CI validates fail-closed rejection and exercises the full cryptographic lifecycle via a test-only backend stub.
+- **Owner Passphrase Boundary**: The owner passphrase protects against the HUD, other web pages, AI output, and edited settings. A program that already runs as the same operating system user can replace JARVIS and its files, so it is outside this protection.
 - **Same-User Process Boundary**: Loopback HUD session keys protect against foreign web origins and revoked/expired sessions, not against another malicious process running as the same local OS user.
 - **Local Name Approval != Weight Attestation**: US open-weight model allowlist enforcement validates exact model identifiers locally and is not cryptographic weight attestation.
 - **No Continuous Offline Protection**: Scheduled monitoring cannot detect breaches or exposures while the computer is powered off, asleep, or offline.

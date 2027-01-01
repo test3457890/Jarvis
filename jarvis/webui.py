@@ -166,7 +166,8 @@ def serve(app, port: int):
             if sessions.validate(key):
                 return True
             client = (self.client_address[0] if self.client_address else "local")
-            auth_limiter.allow(f"hud_auth_fail:{client}", 30, 60.0)
+            if not auth_limiter.allow(f"hud_auth_fail:{client}", 30, 60.0) and auth_limiter.allow("hud_auth_report", 1, 600.0):
+                secure.audit("hud_auth_failures", {"limit": 30, "window_s": 60})
             return False
 
         def _drain_rejected_body(self):
@@ -427,7 +428,10 @@ def serve(app, port: int):
                 except ValueError as error:
                     self._json({"error": str(error)}, 400)
             elif self.path == "/api/toggle":
-                self._json(app.toggle(str(data.get("what", ""))))
+                try:
+                    self._json(app.toggle(str(data.get("what", ""))))
+                except PermissionError as error:
+                    self._json({"error": str(error)}, 403)
             elif self.path == "/api/preferences":
                 try:
                     state = app.set_preference(data.get("key"), data.get("value"))

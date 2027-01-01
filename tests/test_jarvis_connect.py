@@ -31,6 +31,8 @@ from jarvis import (
 )
 from jarvis.__main__ import App
 
+PASS = "synthetic owner passphrase"  # Set up by the `owner` fixture.
+
 
 class _FakeHTTPResponse:
     def __init__(self, payload: dict):
@@ -75,7 +77,7 @@ def _approve(gw, cfg, rid: str) -> None:
                                       recipient_id=rid, is_test=True, manual_approval=True)
     finally:
         gw._http_opener, gw._smtp_sender = http, smtp
-    code = re.search(r"Test code (\d{6})", seen[0]).group(1)
+    code = re.search(r"Test code ([A-Z2-9]{4}-[A-Z2-9]{4})", seen[0]).group(1)
     assert code not in json.dumps(result)
     assert gw.confirm_live_test(cfg, rid, code)["live_test_succeeded"] is True
 
@@ -126,7 +128,7 @@ def test_defaults_local_only_and_all_seven_assistants_share_gateway(isolated_app
 # 2. Unauthorized Recipients & Public Topics Blocked
 # ---------------------------------------------------------------------------
 
-def test_unauthorized_recipients_and_public_topics_blocked(isolated_app, tmp_path):
+def test_unauthorized_recipients_and_public_topics_blocked(isolated_app, tmp_path, owner):
     cfg, _, _, _ = isolated_app
     cfg.update(
         allow_internet_tools=True,
@@ -146,7 +148,7 @@ def test_unauthorized_recipients_and_public_topics_blocked(isolated_app, tmp_pat
                 provider="telegram_bot",
                 label="Public channel",
                 destination="@public_broadcast",
-                owner_approved=True,
+                owner_passphrase=PASS,
             )
 
         # Public or weak ntfy topic rejected
@@ -156,7 +158,7 @@ def test_unauthorized_recipients_and_public_topics_blocked(isolated_app, tmp_pat
                 provider="ntfy_authenticated",
                 label="Public ntfy",
                 destination="https://ntfy.example.test/my_private_topic_123456",
-                owner_approved=True,
+                owner_passphrase=PASS,
                 metadata={"public_topic": True},
             )
         with pytest.raises(PermissionError, match="reserved, access-controlled"):
@@ -165,7 +167,7 @@ def test_unauthorized_recipients_and_public_topics_blocked(isolated_app, tmp_pat
                 provider="ntfy_authenticated",
                 label="Unreserved ntfy.sh",
                 destination="https://ntfy.sh/my_private_topic_123456",
-                owner_approved=True,
+                owner_passphrase=PASS,
             )
 
         # Unapproved registration rejected
@@ -175,7 +177,7 @@ def test_unauthorized_recipients_and_public_topics_blocked(isolated_app, tmp_pat
                 provider="telegram_bot",
                 label="Unapproved",
                 destination="987654321",
-                owner_approved=False,
+                owner_passphrase="",
             )
 
         # Registered but UNVERIFIED recipient is blocked
@@ -184,7 +186,7 @@ def test_unauthorized_recipients_and_public_topics_blocked(isolated_app, tmp_pat
             provider="telegram_bot",
             label="Owner Telegram",
             destination="987654321",
-            owner_approved=True,
+            owner_passphrase=PASS,
         )
         with pytest.raises(PermissionError, match="unverified"):
             gw.send_notification(
@@ -252,7 +254,7 @@ def test_unauthorized_recipients_and_public_topics_blocked(isolated_app, tmp_pat
     "Confidential internal use only CAP personnel record",
     'Unredacted log dump {"action":"network_blocked","detail":{"host":"x"}}',
 ])
-def test_sensitive_information_redacted_in_external_messages(isolated_app, tmp_path, sensitive_body):
+def test_sensitive_information_redacted_in_external_messages(isolated_app, tmp_path, owner, sensitive_body):
     cfg, _, _, _ = isolated_app
     cfg.update(
         allow_internet_tools=True,
@@ -271,7 +273,7 @@ def test_sensitive_information_redacted_in_external_messages(isolated_app, tmp_p
         http_opener=_mock_open,
     )
     try:
-        reg = gw.register_recipient(cfg, provider="telegram_bot", label="Owner", destination="112233445", owner_approved=True)
+        reg = gw.register_recipient(cfg, provider="telegram_bot", label="Owner", destination="112233445", owner_passphrase=PASS)
         gw.verify_recipient(cfg, reg["id"], reg["verification_code"])
         _approve(gw, cfg, reg["id"])
         res = gw.send_notification(
@@ -283,12 +285,9 @@ def test_sensitive_information_redacted_in_external_messages(isolated_app, tmp_p
             provider="telegram_bot",
             recipient_id=reg["id"],
         )
-        assert res["redacted"] is True
+        assert res["sent_text"].startswith("Sentinel notice: ")
         assert len(sent_payloads) == 1
-        wire_text = sent_payloads[0]["text"]
-        assert "Open JARVIS locally" in wire_text
-        for forbidden in ("900-00-0000", "SyntheticSecret99", "AKIAIOSFODNN7EXAMPLE", "021000021", "48,210.55", "882194", "CAP personnel"):
-            assert forbidden not in wire_text
+        assert sent_payloads[0]["text"] == "Sentinel notice\n\nSentinel has a critical notice for you. Open JARVIS on your computer."
     finally:
         gw.close()
 
@@ -297,7 +296,7 @@ def test_sensitive_information_redacted_in_external_messages(isolated_app, tmp_p
 # 4. Offline Mode, Lockdown, Deduplication & Quiet Hours
 # ---------------------------------------------------------------------------
 
-def test_offline_lockdown_dedup_and_quiet_hours(isolated_app, tmp_path):
+def test_offline_lockdown_dedup_and_quiet_hours(isolated_app, tmp_path, owner):
     cfg, _, _, _ = isolated_app
     cfg.update(
         allow_internet_tools=False,
@@ -310,7 +309,7 @@ def test_offline_lockdown_dedup_and_quiet_hours(isolated_app, tmp_path):
         http_opener=lambda *a, **k: _FakeHTTPResponse({"ok": True}),
     )
     try:
-        reg = gw.register_recipient(cfg, provider="telegram_bot", label="Owner", destination="112233445", owner_approved=True)
+        reg = gw.register_recipient(cfg, provider="telegram_bot", label="Owner", destination="112233445", owner_passphrase=PASS)
         gw.verify_recipient(cfg, reg["id"], reg["verification_code"])
 
         # Offline Mode blocks external notifications
@@ -403,7 +402,7 @@ def test_offline_lockdown_dedup_and_quiet_hours(isolated_app, tmp_path):
 # 5. Spending Limits, Inbound Command Block & Invalid Credentials Secret Safety
 # ---------------------------------------------------------------------------
 
-def test_spending_limits_whatsapp_sms_inbound_block_and_secret_safety(isolated_app, tmp_path):
+def test_spending_limits_whatsapp_sms_inbound_block_and_secret_safety(isolated_app, tmp_path, owner):
     cfg, _, _, _ = isolated_app
     cfg.update(
         allow_internet_tools=True,
@@ -443,9 +442,9 @@ def test_spending_limits_whatsapp_sms_inbound_block_and_secret_safety(isolated_a
         smtp_sender=lambda _c, _d, _t, _b: None,
     )
     try:
-        wa = gw.register_recipient(cfg, provider="whatsapp_cloud", label="Owner WA", destination="+15550109999", owner_approved=True)
+        wa = gw.register_recipient(cfg, provider="whatsapp_cloud", label="Owner WA", destination="+15550109999", owner_passphrase=PASS)
         gw.verify_recipient(cfg, wa["id"], wa["verification_code"])
-        sms = gw.register_recipient(cfg, provider="authorized_sms", label="Owner SMS", destination="+15550108888", owner_approved=True)
+        sms = gw.register_recipient(cfg, provider="authorized_sms", label="Owner SMS", destination="+15550108888", owner_passphrase=PASS)
         gw.verify_recipient(cfg, sms["id"], sms["verification_code"])
 
         # Approve both with a temporary budget, then clear the spending this used
@@ -493,14 +492,14 @@ def test_spending_limits_whatsapp_sms_inbound_block_and_secret_safety(isolated_a
             provider="ntfy_authenticated",
             label="Private ntfy",
             destination="https://ntfy.example.test/jarvis_private_topic_998877",
-            owner_approved=True,
+            owner_passphrase=PASS,
         )
         gw.verify_recipient(cfg, ntfy_r["id"], ntfy_r["verification_code"])
         _approve(gw, cfg, ntfy_r["id"])
         ntfy_res = gw.send_notification(cfg, assistant="tuki", priority="normal", title="Build finished", body="Review logs in JARVIS.", provider="ntfy_authenticated", recipient_id=ntfy_r["id"])
         assert ntfy_res["status"] == "accepted"
 
-        em_r = gw.register_recipient(cfg, provider="approved_email", label="Owner Email", destination="owner@example.test", owner_approved=True)
+        em_r = gw.register_recipient(cfg, provider="approved_email", label="Owner Email", destination="owner@example.test", owner_passphrase=PASS)
         gw.verify_recipient(cfg, em_r["id"], em_r["verification_code"])
         _approve(gw, cfg, em_r["id"])
         em_res = gw.send_notification(cfg, assistant="jarvis", priority="daily_summary", title="Daily Summary", body="3 tasks due today.", provider="approved_email", recipient_id=em_r["id"])

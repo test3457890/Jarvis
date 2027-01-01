@@ -33,6 +33,7 @@ import hmac
 import json
 import os
 import platform
+import re
 import secrets
 import shutil
 import stat
@@ -166,7 +167,7 @@ class _WindowsDPAPIBackend:
             raise VaultBackendUnavailableError("Windows DPAPI is not available on this host.")
         self._key_dir.mkdir(parents=True, exist_ok=True)
         sealed = self._dpapi_call(secret_bytes, encrypt=True)
-        self._blob_path(key_id).write_bytes(sealed)
+        secure.write_atomic(self._blob_path(key_id), sealed)
 
     def load(self, key_id: str) -> bytes | None:
         if not self.available():
@@ -190,12 +191,18 @@ class _MacOSKeychainBackend:
     def store(self, key_id: str, secret_bytes: bytes) -> None:
         if not self.available():
             raise VaultBackendUnavailableError("macOS Keychain (`security`) is unavailable.")
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", key_id):
+            raise ValueError("Invalid vault key name.")
         encoded = base64.b64encode(secret_bytes).decode("ascii")
-        proc = subprocess.run(
-            ["security", "add-generic-password", "-U", "-s", self._SERVICE, "-a", key_id, "-w", encoded],
+        # The command is sent as input. Arguments would show the key to every program on this computer.
+        subprocess.run(
+            ["security", "-i"],
+            input=f'add-generic-password -U -s "{self._SERVICE}" -a "{key_id}" -w "{encoded}"\n',
             capture_output=True, text=True, timeout=10, check=False,
         )
-        if proc.returncode != 0:
+        # Interactive mode does not report a failed command, so read the key back.
+        stored = self.load(key_id)
+        if stored is None or not hmac.compare_digest(stored, secret_bytes):
             raise VaultBackendUnavailableError("Failed to store vault key in macOS Keychain.")
 
     def load(self, key_id: str) -> bytes | None:
@@ -669,9 +676,12 @@ class IdentityVault:
                 secure.audit("sentinel_vault_recovery_failed", {})
                 raise VaultAuthError("Invalid recovery key.") from None
 
-            new_host_key = secrets.token_bytes(32)
             new_pw_salt = secrets.token_bytes(16)
-            backend.store(vault_id, new_host_key)
+            # Keep a working host key. Replacing it first would break the old passphrase if saving failed after it.
+            new_host_key = backend.load(vault_id)
+            if not new_host_key:
+                new_host_key = secrets.token_bytes(32)
+                backend.store(vault_id, new_host_key)
             new_pw_kek = _combine_host_and_user_key(new_host_key, _derive_kek(clean_pw, new_pw_salt, n=scrypt_n))
             manifest["pw_salt"] = base64.b64encode(new_pw_salt).decode("ascii")
             manifest["wrapped_dek_pw"] = _aead_encrypt(new_pw_kek, dek, aad + b":pw")
@@ -696,20 +706,13 @@ class IdentityVault:
 
     def _write_manifest(self, manifest: dict[str, Any]) -> None:
         """Replace the manifest in one step. It holds both wrapped keys, so a partial write would lose the vault."""
-        tmp = self._manifest_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
-        _chmod_owner_only(tmp)
-        tmp.replace(self._manifest_path)
+        secure.write_atomic(self._manifest_path, json.dumps(manifest, indent=2, sort_keys=True).encode("utf-8"))
 
     def _write_records_locked(self, dek: bytes, vault_id: str, records: list[dict[str, Any]]) -> None:
         aad = f"jarvis-identity-vault-records:{VAULT_VERSION}:{vault_id}".encode("utf-8")
         plaintext = json.dumps(records, separators=(",", ":"), sort_keys=True).encode("utf-8")
         box = _aead_encrypt(dek, plaintext, aad)
-        tmp = self._records_path.with_suffix(".enc.tmp")
-        tmp.write_text(json.dumps(box, indent=2, sort_keys=True), encoding="utf-8")
-        _chmod_owner_only(tmp)
-        tmp.replace(self._records_path)
-        _chmod_owner_only(self._records_path)
+        secure.write_atomic(self._records_path, json.dumps(box, indent=2, sort_keys=True).encode("utf-8"))
 
     def add_record(
         self,
@@ -800,6 +803,8 @@ class IdentityVault:
             if len(kept) == len(records):
                 return False
             self._write_records_locked(dek, vault_id, kept)
+            # A deleted record must not stay in the copy kept for undoing a restore.
+            _secure_unlink(self._previous_records_path)
             manifest["record_count"] = len(kept)
             self._write_manifest(manifest)
         secure.audit("sentinel_vault_record_deleted", {"id": record_id})
@@ -846,8 +851,7 @@ class IdentityVault:
             }
             raw_bytes = json.dumps(envelope, indent=2, sort_keys=True).encode("utf-8")
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(raw_bytes)
-            _chmod_owner_only(target)
+            secure.write_atomic(target, raw_bytes)
             digest = hashlib.sha256(raw_bytes).hexdigest()
             manifest["last_backup_at"] = _now_iso()
             self._write_manifest(manifest)
@@ -855,42 +859,114 @@ class IdentityVault:
         secure.audit("sentinel_vault_backup_created", {"sha256_prefix": digest[:16], "records": len(records)})
         return {"ok": True, "path": str(target), "sha256": digest, "record_count": len(records)}
 
+    def _open_backup(self, backup_path: Path, backup_passphrase: str) -> tuple[list[dict[str, Any]], str, str]:
+        """Return the checked records, the export date, and a fingerprint of this exact file."""
+        target = Path(backup_path).expanduser().resolve()
+        if not target.is_file():
+            raise FileNotFoundError("Backup file not found.")
+        if target.stat().st_size > 20_000_000:
+            raise ValueError("The backup file is too large.")
+        raw_file = target.read_bytes()
+        try:
+            envelope = json.loads(raw_file)
+            if envelope.get("kind") != "jarvis-identity-vault-backup":
+                raise ValueError("File is not a valid Jarvis Identity Vault backup.")
+            salt, box = base64.b64decode(envelope["salt"]), envelope["box"]
+            scrypt_n = int(envelope.get("scrypt_n", _SCRYPT_N))
+            if scrypt_n.bit_count() != 1 or not 2 <= scrypt_n <= 2**18:
+                raise ValueError("The backup file asks for unsupported encryption settings.")
+            key = _derive_kek(str(backup_passphrase or ""), salt, n=scrypt_n)
+            plain = _aead_decrypt(key, box, f"jarvis-identity-vault-backup:{envelope['version']}".encode("utf-8"))
+        except InvalidTag:
+            raise VaultAuthError("Invalid backup passphrase or corrupted backup file.") from None
+        except (AttributeError, KeyError, TypeError) as exc:
+            raise ValueError("File is not a valid Jarvis Identity Vault backup.") from exc
+        content = json.loads(plain)
+        records = content.get("records") if isinstance(content, dict) else None
+        needed = ("id", "category", "label", "value", "created_at")
+        if not isinstance(records, list) or not all(
+            isinstance(r, dict) and all(isinstance(r.get(k), str) for k in needed) and r["category"] in ALLOWED_RECORD_CATEGORIES
+            for r in records
+        ):
+            raise VaultError("Backup records payload is malformed.")
+        return records, str(content.get("exported_at") or "unknown"), hashlib.sha256(raw_file).hexdigest()
+
+    def preview_restore(self, backup_path: Path, backup_passphrase: str, *, caller_role: str = "owner") -> dict[str, Any]:
+        """Show what a restore would change. Changes nothing."""
+        reject_ai_vault_request(caller_role)
+        return self._compare_backup(*self._open_backup(backup_path, backup_passphrase))
+
+    def _compare_backup(self, records: list[dict[str, Any]], exported_at: str, digest: str) -> dict[str, Any]:
+        with self._lock:
+            dek = self._touch()
+            manifest = json.loads(self._manifest_path.read_text(encoding="utf-8"))
+            now = self._read_records_locked(dek, manifest["vault_id"])
+        new = {r["id"]: r for r in records}
+        old = {r["id"]: r for r in now}
+        return {
+            "exported_at": exported_at,
+            "records_now": len(now),
+            "records_in_backup": len(records),
+            "added": len(new.keys() - old.keys()),
+            "removed": len(old.keys() - new.keys()),
+            "changed": sum(1 for key in new.keys() & old.keys() if new[key] != old[key]),
+            # Ties the confirmation to this file and to the records that the owner was told about.
+            "confirmation": hashlib.sha256(f"{digest}:{json.dumps(now, sort_keys=True)}".encode("utf-8")).hexdigest()[:16],
+        }
+
     def restore_encrypted_backup(
         self,
         backup_path: Path,
         backup_passphrase: str,
         *,
+        confirmation: str = "",
         caller_role: str = "owner",
     ) -> dict[str, Any]:
-        """Verify and restore records from an encrypted vault backup into an unlocked vault."""
-        reject_ai_vault_request(caller_role)
-        dek = self._touch()
-        target = Path(backup_path).expanduser().resolve()
-        if not target.is_file():
-            raise FileNotFoundError("Backup file not found.")
-        envelope = json.loads(target.read_text(encoding="utf-8"))
-        if envelope.get("kind") != "jarvis-identity-vault-backup":
-            raise ValueError("File is not a valid Jarvis Identity Vault backup.")
-        salt = base64.b64decode(envelope["salt"].encode("ascii"))
-        scrypt_n = int(envelope.get("scrypt_n", _SCRYPT_N))
-        bkey = _derive_kek(str(backup_passphrase or ""), salt, n=scrypt_n)
-        aad = f"jarvis-identity-vault-backup:{envelope['version']}".encode("utf-8")
-        try:
-            raw = _aead_decrypt(bkey, envelope["box"], aad)
-        except InvalidTag:
-            raise VaultAuthError("Invalid backup passphrase or corrupted backup file.") from None
-        restored = json.loads(raw.decode("utf-8"))
-        records = restored.get("records")
-        if not isinstance(records, list):
-            raise VaultError("Backup records payload is malformed.")
+        """Replace the records with a backup, after the owner confirmed the result of preview_restore.
 
+        The records that were there are kept in an encrypted copy. undo_restore brings them back.
+        """
+        reject_ai_vault_request(caller_role)
+        records, exported_at, digest = self._open_backup(backup_path, backup_passphrase)
         with self._lock:
+            preview = self._compare_backup(records, exported_at, digest)
+            if not hmac.compare_digest(preview["confirmation"], str(confirmation or "")):
+                raise PermissionError(
+                    f"Restoring replaces {preview['records_now']} saved record(s) with {preview['records_in_backup']} from the "
+                    "backup. Review preview_restore and pass its confirmation value to continue. Nothing was changed."
+                )
+            dek = self._touch()
             manifest = json.loads(self._manifest_path.read_text(encoding="utf-8"))
+            secure.write_atomic(self._previous_records_path, self._records_path.read_bytes())
             self._write_records_locked(dek, manifest["vault_id"], records)
             manifest["record_count"] = len(records)
             self._write_manifest(manifest)
+        secure.audit("sentinel_vault_backup_restored", {"records": len(records), "replaced": preview["records_now"]})
+        return {"ok": True, "record_count": len(records), "replaced_count": preview["records_now"], "undo_available": True}
 
-        secure.audit("sentinel_vault_backup_restored", {"records": len(records)})
+    @property
+    def _previous_records_path(self) -> Path:
+        return self.vault_dir / "vault.records.before-restore.enc"
+
+    def undo_restore(self, *, caller_role: str = "owner") -> dict[str, Any]:
+        """Bring back the records that the last restore replaced."""
+        reject_ai_vault_request(caller_role)
+        with self._lock:
+            dek = self._touch()
+            if not self._previous_records_path.is_file():
+                raise VaultError("There is no restore to undo.")
+            manifest = json.loads(self._manifest_path.read_text(encoding="utf-8"))
+            previous = self._previous_records_path.read_bytes()
+            try:
+                records = json.loads(_aead_decrypt(
+                    dek, json.loads(previous), f"jarvis-identity-vault-records:{VAULT_VERSION}:{manifest['vault_id']}".encode("utf-8")))
+            except (InvalidTag, ValueError, KeyError):
+                raise VaultError("The earlier records could not be read. Nothing was changed.") from None
+            secure.write_atomic(self._records_path, previous)
+            manifest["record_count"] = len(records)
+            self._write_manifest(manifest)
+            _secure_unlink(self._previous_records_path)
+        secure.audit("sentinel_vault_restore_undone", {"records": len(records)})
         return {"ok": True, "record_count": len(records)}
 
     def destroy_vault(self, *, confirm_phrase: str, caller_role: str = "owner") -> dict[str, Any]:

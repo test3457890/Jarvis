@@ -33,11 +33,28 @@ Jarvis is built around a fail-closed, local-first security posture. Every capabi
 
 6. **Credential Storage & Redaction (`jarvis/secure.py`, `jarvis/memory.py`)**
    - API keys, tokens, calendar links, and passwords are encrypted with Windows DPAPI (`CryptProtectData`) bound to the current Windows user in `%APPDATA%\Jarvis\secrets.bin` and never written to `config.json`.
+   - If that file cannot be decrypted, requests for a credential fail and the file is not changed. Saves are atomic and read back before they replace the old file. `python -m jarvis secrets-recover` restores the backup copy and keeps the unreadable file.
    - Card numbers, SSNs, and password/token patterns are redacted before writing to conversation history, remembered facts, workflow templates, or GitHub issue drafts.
 
 7. **Sentinel Privacy Shield & Independent Verification (`jarvis/sentinel.py`, `jarvis/sentinel_shield.py`, `jarvis/identity_vault.py`, `jarvis/github_privacy.py`)**
    - Run `python -m jarvis security-audit`, `python -m jarvis sentinel-shield`, or open **Sentinel Privacy Shield & MCP** in the HUD to inspect evidence-backed security checks (`tested_enforcement`, `observed_runtime_state`, `configured_policy`, `unverified_protection`), isolated encrypted Identity Vault status, monitoring coverage, GitHub privacy scan findings, and the persistent incident containment state machine.
    - Strictly defensive and local-only. Never disables Windows Defender, adds AV exclusions, auto-unlocks containment, or targets unauthorized systems. See [Sentinel Privacy Shield.md](Sentinel%20Privacy%20Shield.md).
+
+8. **Owner Sign-In (`jarvis/owner_auth.py`)**
+   - Ending an incident, enabling an outside notification provider, adding an outside recipient, and opening evidence need the owner passphrase. Flags such as `owner_authenticated` in a request are ignored.
+   - The passphrase is set in a terminal, not in the HUD. Only an encrypted copy of the owner's keys is stored, and wrong guesses are limited on disk.
+
+## Where Private Data Is Stored
+
+| Data | File in `%APPDATA%\Jarvis` | Protection |
+|---|---|---|
+| Provider credentials | `secrets.bin`, `secrets.backup.bin` | Windows DPAPI |
+| Owner keys | `owner_auth\owner.db` | Owner passphrase and recovery key |
+| Identity vault | `identity_vault\` | Owner vault passphrase and Windows DPAPI |
+| Notification recipients | `sentinel\notifications.db` | Address encrypted with Windows DPAPI. Labels, masked addresses, and local alert text are not encrypted |
+| Incident evidence | `sentinel\encrypted_evidence\` | Owner key, or Windows DPAPI without an owner |
+| Paired remote devices | `sentinel\sentinel_shield.db` | Channel key encrypted with Windows DPAPI, token stored as a hash |
+| Conversations, facts, and activity log | `memory.db`, `actions.log`, `backups\` | Not encrypted. Protected only by the Windows account |
 
 ## Known Security Boundaries & Limitations
 

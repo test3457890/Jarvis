@@ -20,11 +20,12 @@ from unittest.mock import MagicMock, patch
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
-from jarvis import config, memory, net, nomad, setupwizard, webui
+from jarvis import config, memory, net, nomad, owner_auth, secure, setupwizard, webui
 from jarvis.__main__ import App
 
 OUT = Path("hud-captures")
 RESULTS = []
+OWNER_PASSPHRASE = "synthetic owner passphrase"
 
 
 def check(control, action, expected):
@@ -995,6 +996,10 @@ def audit(app, cfg, code, files, url):
                 page.locator("#connect-rcpt-provider").select_option("telegram_bot")
                 page.locator("#connect-rcpt-label").fill("Audit phone")
                 page.locator("#connect-rcpt-dest").fill("112233445")
+                page.locator("#connect-passphrase").fill("wrong passphrase")
+                page.locator("#connect-recipient-form button").click()
+                expect(status).to_contain_text("passphrase is not correct")
+                page.locator("#connect-passphrase").fill(OWNER_PASSPHRASE)
                 page.locator("#connect-recipient-form button").click()
                 expect(status).to_contain_text("Pairing code:")
                 row.get_by_label("Confirm pairing code for Audit phone").fill(status.inner_text()[-6:])
@@ -1002,10 +1007,10 @@ def audit(app, cfg, code, files, url):
                 expect(row).to_contain_text("VERIFIED · UNTESTED")
                 row.get_by_role("button", name="Send live test").click()
                 expect(status).to_contain_text("Enter the code from that message")
-                code = sent[0].split("Test code ")[1][:6]
+                code = sent[0].split("Test code ")[1][:9]
                 assert code not in page.locator("body").inner_text(), "the HUD must not show the code it sent"
                 received = row.get_by_label("Confirm received code for Audit phone")
-                received.fill("000000")
+                received.fill("AAAA-AAAA")
                 row.get_by_role("button", name="Confirm received code").click()
                 expect(status).to_contain_text("does not match")
                 received.fill(code)
@@ -1021,6 +1026,50 @@ def audit(app, cfg, code, files, url):
                 gw._get_secret, gw._http_opener = real
                 app.cfg.clear()
                 app.cfg.update(saved)
+
+        @check("Owner recovery", "use the kill switch, try the Lockdown button, recover in two steps", "only the owner passphrase ends the incident, and Lockdown stays on until turned off")
+        def _():
+            page.locator("#sentinel-panel summary").click()
+            expect(page.locator("#recovery-status")).to_contain_text("No incident is active")
+            expect(page.locator("#recovery-form")).to_be_hidden()
+            page.locator("#sentinel-kill-switch").click()
+            expect(page.locator("#sentinel-status")).to_contain_text("Reload this page")
+            page.reload()
+            page.wait_for_function("es.readyState === EventSource.OPEN")
+            expect(page.locator("#t-lock")).to_have_text("Lockdown ON")
+            page.locator("#t-lock").click()
+            expect(page.locator("#log")).to_contain_text("Use owner recovery in the Sentinel panel")
+            assert app.cfg["lockdown"] is True
+            page.locator("#sentinel-panel summary").click()
+            status, form, change = (page.locator(f"#recovery-{name}") for name in ("status", "form", "change"))
+            expect(status).to_contain_text("Step 1 of 2")
+
+            def submit(passphrase):
+                page.locator("#recovery-reason").fill("Audit check")
+                page.locator("#recovery-passphrase").fill(passphrase)
+                form.get_by_role("button", name="Check passphrase").click()
+
+            submit("wrong passphrase")
+            expect(status).to_contain_text("passphrase is not correct")
+            expect(change).to_be_hidden()
+            submit(OWNER_PASSPHRASE)
+            expect(change).to_contain_text("from LOCKDOWN to RECOVERY_REVIEW")
+            assert page.locator("#recovery-passphrase").input_value() == "", "the passphrase must not stay in the page"
+            page.screenshot(path=OUT / "audit-owner-recovery.png")
+            page.locator("#recovery-cancel").click()
+            expect(status).to_contain_text("Nothing was changed")
+            submit(OWNER_PASSPHRASE)
+            page.locator("#recovery-apply").click()
+            expect(status).to_contain_text("Step 2 of 2")
+            submit(OWNER_PASSPHRASE)
+            expect(change).to_contain_text("from RECOVERY_REVIEW to NORMAL")
+            page.locator("#recovery-apply").click()
+            expect(status).to_contain_text("Lockdown is still on")
+            assert app.cfg["lockdown"] is True
+            page.locator("#t-lock").click()
+            expect(page.locator("#t-lock")).to_have_text("Lockdown")
+            assert app.cfg["lockdown"] is False
+            page.locator("#sentinel-panel summary").click()
 
         @check("Hardware, Modes & Temp chat", "inspect hardware, test Research/Cybersecurity/Both, toggle Temp chat", "hardware summary shown, new modes/assistant work, temporary chat toggles")
         def _():
@@ -1187,6 +1236,9 @@ def main():
                 patch.object(setupwizard, "ollama_models_dir", lambda: home):
             from jarvis import recovery
             with patch.object(recovery, "BACKUP_DIR", home / "backups", create=True):
+                if os.name != "nt":  # Windows uses real DPAPI. Elsewhere a stand-in lets the pairing form run.
+                    patch.object(secure, "_dpapi", lambda data, encrypt: data[::-1]).start()
+                owner_auth.enroll(OWNER_PASSPHRASE)
                 app, cfg, code, files = build(home)
                 with socket.socket() as probe:
                     probe.bind(("127.0.0.1", 0))

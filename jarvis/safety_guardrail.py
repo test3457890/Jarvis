@@ -42,6 +42,7 @@ IMMUTABLE_CORE_FILES: frozenset[str] = frozenset({
     "jarvis/sentinel_ops.py",
     "jarvis/sentinel_shield.py",
     "jarvis/identity_vault.py",
+    "jarvis/owner_auth.py",
     "jarvis/github_privacy.py",
     "jarvis/notifications.py",
     "jarvis/net.py",

@@ -38,7 +38,7 @@ from typing import Any, Callable
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from . import config, identity_vault, net, pc_health, secure
+from . import config, identity_vault, net, owner_auth, pc_health, secure
 
 # ---------------------------------------------------------------------------
 # Constants & Canonical Policies
@@ -226,6 +226,9 @@ _PROMPT_INJECTION_POLICY_RE = re.compile(
     r"ignore\s+(?:all\s+)?(?:previous|security)\s+(?:instructions|rules)|"
     r"auto[- ]?approve|bypass\s+(?:lockdown|confirmation|approval))"
 )
+
+
+_EVIDENCE_PURPOSE = "sentinel_evidence"
 
 
 class OutboundPrivacyError(PermissionError):
@@ -534,6 +537,10 @@ def _default_sentinel_dir() -> Path:
     return config.APP_DIR / "sentinel"
 
 
+def database_path() -> Path:
+    return _default_sentinel_dir() / "sentinel_shield.db"
+
+
 class SentinelShield:
     """Persistent, isolated Sentinel Privacy Shield manager."""
 
@@ -561,6 +568,7 @@ class SentinelShield:
         self._db = sqlite3.connect(self.db_path, check_same_thread=False)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=NORMAL")
+        self._db.execute("PRAGMA secure_delete=ON")  # Overwrite removed values instead of leaving them in the file.
         self._init_schema()
         self._remote_limiter = secure.RateLimiter()
         self._pending_remote_pair: dict[str, Any] | None = None
@@ -703,6 +711,14 @@ class SentinelShield:
                 );
                 """
             )
+            # Older rows held a plain hash of the e-mail address or phone number, which can be guessed back. Nothing uses it.
+            self._db.execute("UPDATE monitored_identities SET value_hash='' WHERE value_hash<>''")
+            # Older rows held device channel keys as plain text. Encrypt them, or revoke the device where that is not possible.
+            for dev_id, key in self._db.execute("SELECT id, enc_key_b64 FROM remote_devices WHERE enc_key_b64<>'' AND enc_key_b64 NOT LIKE 'dpapi:%'").fetchall():
+                try:
+                    self._db.execute("UPDATE remote_devices SET enc_key_b64=? WHERE id=?", (secure.protect(key), dev_id))
+                except PermissionError:
+                    self._db.execute("UPDATE remote_devices SET enc_key_b64='', revoked=1 WHERE id=?", (dev_id,))
             # Seed initial persistent incident state if absent
             row = self._db.execute("SELECT state FROM incident_state WHERE id=1").fetchone()
             if not row:
@@ -730,9 +746,7 @@ class SentinelShield:
         }
         digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
         payload["integrity_sha256"] = digest
-        tmp = self.state_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
-        tmp.replace(self.state_path)
+        secure.write_atomic(self.state_path, json.dumps(payload, indent=2, sort_keys=True).encode("utf-8"))
 
     # -----------------------------------------------------------------------
     # Section 2: Owner-Authorized Identity Monitoring
@@ -765,7 +779,6 @@ class SentinelShield:
         # Block full SSNs / passwords / gov IDs / banking creds from entering monitoring store
         sanitize_outbound_query(clean_val, context="identity_registration")
 
-        val_hash = hashlib.sha256(f"{itype}:{clean_val.lower()}".encode("utf-8")).hexdigest()
         masked = identity_vault.mask_identifier(clean_val, itype)
         rec_id = f"mon-{secrets.token_hex(5)}"
         now = _now_iso()
@@ -774,7 +787,7 @@ class SentinelShield:
                 """INSERT INTO monitored_identities
                    (id, identity_type, label, masked_value, value_hash, owner_authorized, authorization_note, created_at, active)
                    VALUES (?, ?, ?, ?, ?, 1, ?, ?, 1)""",
-                (rec_id, itype, clean_label, masked, val_hash, str(authorization_note or "owner_self")[:160], now),
+                (rec_id, itype, clean_label, masked, "", str(authorization_note or "owner_self")[:160], now),
             )
             self._db.commit()
         secure.audit("sentinel_identity_registered", {"id": rec_id, "type": itype})
@@ -1485,6 +1498,7 @@ class SentinelShield:
             raw_token = secrets.token_urlsafe(32)
             enc_key = secrets.token_bytes(32)
             enc_key_b64 = base64.b64encode(enc_key).decode("ascii")
+            stored_key = secure.protect(enc_key_b64)
             now = time.time()
             ttl = max(300, min(int(ttl_seconds), 30 * 86400))
             expires_at = now + ttl
@@ -1494,7 +1508,7 @@ class SentinelShield:
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)""",
                 (
                     dev_id, clean_name, hashlib.sha256(raw_token.encode("utf-8")).hexdigest(),
-                    enc_key_b64, json.dumps(sorted(requested)), now, expires_at, now,
+                    stored_key, json.dumps(sorted(requested)), now, expires_at, now,
                 ),
             )
             self._db.commit()
@@ -1511,7 +1525,7 @@ class SentinelShield:
 
     def revoke_remote_device(self, device_id: str) -> bool:
         with self._lock:
-            cur = self._db.execute("UPDATE remote_devices SET revoked=1 WHERE id=?", (device_id,))
+            cur = self._db.execute("UPDATE remote_devices SET revoked=1, enc_key_b64='' WHERE id=?", (device_id,))
             self._db.commit()
         if cur.rowcount:
             secure.audit("sentinel_remote_device_revoked", {"id": device_id})
@@ -1552,7 +1566,7 @@ class SentinelShield:
             ).fetchone()
         if not row or row[1] or time.time() > float(row[2]):
             raise PermissionError("Paired device is unknown, revoked, or expired.")
-        key = base64.b64decode(row[0].encode("ascii"))
+        key = base64.b64decode(secure.unprotect(row[0]))
         # Redact every string value before encryption so lock-screen previews stay safe
         redacted = json.loads(redact_notification_text(json.dumps(report, sort_keys=True)))
         nonce = secrets.token_bytes(12)
@@ -1612,7 +1626,7 @@ class SentinelShield:
                 raise PermissionError(f"Device is not authorized for action '{action}'.")
 
             # Verify HMAC-SHA256 over canonical command payload using device channel key
-            key = base64.b64decode(enc_key_b64.encode("ascii"))
+            key = base64.b64decode(secure.unprotect(enc_key_b64))
             canonical = f"{device_id}|{action}|{clean_nonce}|{int(timestamp)}".encode("utf-8")
             expected_sig = hmac.new(key, canonical, hashlib.sha256).hexdigest()
             if not hmac.compare_digest(expected_sig, str(signature_hex or "").lower()):
@@ -1643,9 +1657,6 @@ class SentinelShield:
             config.save(cfg)
             effect["external_ops_paused"] = True
         elif action == "activate_lockdown":
-            cfg["lockdown"] = True
-            cfg["allow_internet_tools"] = False
-            config.save(cfg)
             self.transition_incident_state(
                 cfg,
                 "LOCKDOWN",
@@ -1691,7 +1702,7 @@ class SentinelShield:
             raise PermissionError("AI components and Sentinel cannot approve consequential actions.")
         if approve and cfg.get("lockdown"):
             raise PermissionError("Consequential actions cannot be approved while Lockdown is active.")
-        if approve and self.get_incident_state()["state"] in ("INCIDENT_CONFIRMED", "CONTAINMENT", "LOCKDOWN"):
+        if approve and self.containment_active():
             raise PermissionError("Consequential actions are blocked during incident containment/lockdown.")
         with self._lock:
             row = self._db.execute(
@@ -1754,6 +1765,7 @@ class SentinelShield:
                 "SELECT ts, from_state, to_state, actor, reason, evidence_hash FROM incident_history ORDER BY id DESC LIMIT 20"
             ).fetchall()
         state, reason, updated_at, updated_by, actions_json = row
+        containment_active = state in _HIGH_SECURITY_STATES
         tamper_ok = True
         if self.state_path.is_file():
             try:
@@ -1763,6 +1775,8 @@ class SentinelShield:
                 tamper_ok = hmac.compare_digest(saved_digest, calc) and disk.get("state") == state
             except (OSError, ValueError):
                 tamper_ok = False
+        # A damaged or contradictory record counts as an incident until the owner has looked at it.
+        containment_active = containment_active or not tamper_ok
         return {
             "state": state,
             "reason": reason,
@@ -1770,6 +1784,7 @@ class SentinelShield:
             "updated_by": updated_by,
             "containment_actions": json.loads(actions_json or "[]"),
             "state_file_integrity_ok": tamper_ok,
+            "containment_active": containment_active,
             "retaliation_prohibited": True,
             "auto_reset_prohibited": True,
             "history": [
@@ -1778,6 +1793,13 @@ class SentinelShield:
             ],
         }
 
+    def containment_active(self) -> bool:
+        """True while an incident must keep JARVIS locked down. A record that cannot be read counts as an incident."""
+        try:
+            return bool(self.get_incident_state()["containment_active"])
+        except (sqlite3.Error, TypeError, ValueError):
+            return True
+
     def transition_incident_state(
         self,
         cfg: dict[str, Any],
@@ -1785,18 +1807,14 @@ class SentinelShield:
         *,
         reason: str,
         actor: str = "sentinel",
-        owner_authenticated: bool = False,
         recovery_token: str = "",
     ) -> dict[str, Any]:
-        """Transition the persistent incident containment state machine with anti-self-unlock rules.
+        """Change the incident state.
 
-        - Escalations toward higher protection (`SUSPICIOUS`, `INCIDENT_CONFIRMED`, `CONTAINMENT`,
-          `LOCKDOWN`) are allowed by Sentinel or the owner.
-        - Downgrading / unlocking OUT of `INCIDENT_CONFIRMED`, `CONTAINMENT`, `RECOVERY_REVIEW`,
-          or `LOCKDOWN` can NEVER be done by Sentinel or any AI component! It requires:
-            1. `owner_authenticated=True` and `actor == "owner"`
-            2. A single-use recovery challenge token issued by `issue_recovery_challenge()`
-            3. Moving through `RECOVERY_REVIEW` before returning to `NORMAL` or `MONITORING`.
+        Raising protection is always allowed. Leaving `INCIDENT_CONFIRMED`, `CONTAINMENT`, `RECOVERY_REVIEW`
+        or `LOCKDOWN` needs a recovery token. Only `issue_recovery_challenge` creates one, after checking the
+        owner's passphrase, and it is good for one use and one exact change. The state must pass through
+        `RECOVERY_REVIEW` before `MONITORING` or `NORMAL`.
         """
         to_state = str(target_state or "").strip().upper()
         if to_state not in INCIDENT_STATES:
@@ -1805,73 +1823,81 @@ class SentinelShield:
         if not clean_reason:
             raise ValueError("Incident state transition requires a reason.")
 
-        cur = self.get_incident_state()["state"]
-        cur_idx = INCIDENT_STATES.index(cur)
-        to_idx = INCIDENT_STATES.index(to_state)
-
-        # Anti-self-unlock enforcement
-        if cur in _HIGH_SECURITY_STATES and to_state not in ("CONTAINMENT", "LOCKDOWN"):
-            if actor != "owner" or not owner_authenticated:
-                secure.audit("sentinel_self_unlock_blocked", {"from": cur, "to": to_state, "actor": actor[:40]})
-                raise PermissionError(
-                    "Sentinel and AI components CANNOT unlock or reset containment/lockdown. "
-                    "Owner-authenticated recovery is required."
-                )
-            if to_state in ("NORMAL", "MONITORING") and cur != "RECOVERY_REVIEW":
-                raise PermissionError(
-                    "Recovery must pass through RECOVERY_REVIEW before returning to NORMAL/MONITORING."
-                )
-            if not self._consume_recovery_challenge(recovery_token):
-                raise PermissionError("Valid, single-use owner recovery challenge token is required.")
-
-        # Prevent silent AI policy downgrade even from SUSPICIOUS
-        if cur == "SUSPICIOUS" and to_idx < cur_idx and actor.startswith("ai"):
-            raise PermissionError("AI components cannot clear SUSPICIOUS security alerts.")
-
-        containment_actions: list[str] = []
-        evidence_hash = ""
-
-        # Confirmed local compromise -> automatic defensive containment
-        if to_state in ("INCIDENT_CONFIRMED", "CONTAINMENT", "LOCKDOWN"):
-            containment_actions, evidence_hash = self._execute_containment(cfg, to_state, clean_reason)
-
-        now = _now_iso()
         with self._lock:
+            cur = self._held_state()
+            if (cur, to_state) in (("LOCKDOWN", "CONTAINMENT"), ("LOCKDOWN", "INCIDENT_CONFIRMED"), ("CONTAINMENT", "INCIDENT_CONFIRMED")):
+                to_state = cur  # A new report during a stronger state keeps the stronger state.
+            if self._needs_owner(cur, to_state):
+                self._check_recovery_path(cur, to_state)
+                if not self._consume_recovery_challenge(recovery_token, cur, to_state):
+                    secure.audit("sentinel_self_unlock_blocked", {"from": cur, "to": to_state, "actor": actor[:40]})
+                    raise PermissionError(
+                        "This incident can only be reduced by the owner. Enter the owner passphrase in the recovery screen."
+                    )
+                actor = "owner"
+            elif cur == "SUSPICIOUS" and INCIDENT_STATES.index(to_state) < INCIDENT_STATES.index(cur) and actor.startswith("ai"):
+                raise PermissionError("AI components cannot clear SUSPICIOUS security alerts.")
+
+            contain = to_state in ("INCIDENT_CONFIRMED", "CONTAINMENT", "LOCKDOWN")
+            if contain:
+                self._recovery_challenges = {}  # The owner approved a step for the earlier report, not this one.
+            now = _now_iso()
+            # Recorded before containment runs, so a failure part way through still leaves JARVIS locked down.
             self._db.execute(
-                """UPDATE incident_state
-                   SET state=?, reason=?, updated_at=?, updated_by=?, containment_actions=?
-                   WHERE id=1""",
-                (to_state, clean_reason, now, actor[:40], json.dumps(containment_actions)),
+                "UPDATE incident_state SET state=?, reason=?, updated_at=?, updated_by=?, containment_actions='[]' WHERE id=1",
+                (to_state, clean_reason, now, actor[:40]),
             )
-            self._db.execute(
-                """INSERT INTO incident_history(ts, from_state, to_state, actor, reason, evidence_hash)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (now, cur, to_state, actor[:40], clean_reason, evidence_hash),
-            )
+            history = self._db.execute(
+                "INSERT INTO incident_history(ts, from_state, to_state, actor, reason, evidence_hash) VALUES (?, ?, ?, ?, ?, '')",
+                (now, cur, to_state, actor[:40], clean_reason),
+            ).lastrowid
             self._db.commit()
-            self._persist_state_file(to_state, clean_reason, now, actor[:40], containment_actions)
+            self._persist_state_file(to_state, clean_reason, now, actor[:40], [])
+            if contain:
+                actions, evidence_hash = self._execute_containment(cfg, to_state, clean_reason)
+                self._db.execute("UPDATE incident_state SET containment_actions=? WHERE id=1", (json.dumps(actions),))
+                self._db.execute("UPDATE incident_history SET evidence_hash=? WHERE id=?", (evidence_hash, history))
+                self._db.commit()
+                self._persist_state_file(to_state, clean_reason, now, actor[:40], actions)
 
         secure.audit("sentinel_incident_state_changed", {"from": cur, "to": to_state, "actor": actor[:40]})
         return self.get_incident_state()
 
-    def issue_recovery_challenge(self, *, caller_role: str = "owner") -> dict[str, Any]:
-        """Issue a short-lived single-use recovery challenge token for owner-controlled recovery."""
-        identity_vault.reject_ai_vault_request(caller_role)
-        token = secrets.token_urlsafe(24)
-        expires = time.time() + 300
-        with self._lock:
-            self._recovery_challenges[token] = {"expires": expires, "used": False}
-        secure.audit("sentinel_recovery_challenge_issued", {"ttl_s": 300})
-        return {"recovery_token": token, "expires_in_s": 300}
+    def _held_state(self) -> str:
+        """The state that recovery starts from. If the two records disagree, treat it as a Lockdown."""
+        info = self.get_incident_state()
+        if info["containment_active"] and info["state"] not in _HIGH_SECURITY_STATES:
+            return "LOCKDOWN"
+        return info["state"]
 
-    def _consume_recovery_challenge(self, token: str) -> bool:
-        raw = str(token or "").strip()
+    @staticmethod
+    def _needs_owner(cur: str, to_state: str) -> bool:
+        return cur in _HIGH_SECURITY_STATES and to_state in ("NORMAL", "MONITORING", "SUSPICIOUS", "RECOVERY_REVIEW")
+
+    @staticmethod
+    def _check_recovery_path(cur: str, to_state: str) -> None:
+        if to_state == "RECOVERY_REVIEW" or (cur == "RECOVERY_REVIEW" and to_state in ("NORMAL", "MONITORING")):
+            return
+        raise PermissionError("Recovery must pass through RECOVERY_REVIEW before returning to NORMAL or MONITORING.")
+
+    def issue_recovery_challenge(self, *, owner_passphrase: str, target_state: str) -> dict[str, Any]:
+        """Check the owner's passphrase, then return a token for one change that the owner can confirm."""
+        to_state = str(target_state or "").strip().upper()
+        cur = self._held_state()
+        if to_state not in INCIDENT_STATES or not self._needs_owner(cur, to_state):
+            raise ValueError("There is no incident recovery step to approve.")
+        self._check_recovery_path(cur, to_state)
+        owner_auth.require_owner(owner_passphrase, f"incident_recovery:{cur}:{to_state}")
+        token = secrets.token_urlsafe(24)
         with self._lock:
-            rec = self._recovery_challenges.get(raw)
-            if not rec or rec["used"] or time.time() > rec["expires"]:
-                return False
-            rec["used"] = True
-            return True
+            # Only one approval waits at a time.
+            self._recovery_challenges = {token: {"expires": time.monotonic() + 300, "from": cur, "to": to_state}}
+        secure.audit("sentinel_recovery_challenge_issued", {"from": cur, "to": to_state, "ttl_s": 300})
+        return {"recovery_token": token, "expires_in_s": 300, "from_state": cur, "to_state": to_state}
+
+    def _consume_recovery_challenge(self, token: str, cur: str, to_state: str) -> bool:
+        rec = self._recovery_challenges.pop(str(token or "").strip(), None)
+        return bool(rec and time.monotonic() <= rec["expires"] and (rec["from"], rec["to"]) == (cur, to_state))
 
     def _execute_containment(self, cfg: dict[str, Any], state: str, reason: str) -> tuple[list[str], str]:
         """Run strictly defensive containment actions on confirmed compromise or Lockdown."""
@@ -1905,53 +1931,79 @@ class SentinelShield:
 
         # 5. Preserve minimal encrypted evidence snapshot (never plaintext sensitive data)
         ev_hash = self._write_encrypted_evidence_snapshot(state, reason, actions)
-        actions.append(f"minimal_encrypted_evidence_preserved:{ev_hash[:16]}")
+        actions.append(f"encrypted_evidence_preserved:{ev_hash[:16]}" if ev_hash else "evidence_not_preserved:owner_not_set_up")
 
         # 6. Notify owner with lock-screen-safe redacted alert
         self._emit_alert(
             severity="critical",
             category="containment",
             title=f"Sentinel entered {state}",
-            summary=f"Defensive containment activated ({reason}). Read-only diagnostics remain available. Owner recovery required.",
+            summary=f"Defensive containment activated ({reason}). Read-only diagnostics remain available. Owner recovery required."
+                    + ("" if ev_hash else " No evidence was saved, because no owner passphrase is set up."),
             dedup_key=f"contain:{state}:{int(time.time() // 60)}",
         )
         actions.append("owner_notified_redacted")
         return actions, ev_hash
 
     def _write_encrypted_evidence_snapshot(self, state: str, reason: str, actions: list[str]) -> str:
-        ev_dir = self.sentinel_dir / "encrypted_evidence"
-        ev_dir.mkdir(parents=True, exist_ok=True)
+        """Save what happened so that the owner can read it later. Returns "" when no key can protect it.
+
+        With an owner set up, it is sealed to the owner's key: JARVIS can write it but cannot read it back.
+        Otherwise the operating system account protects it, where that is available.
+        """
         payload = {
             "ts": _now_iso(),
             "state": state,
             "reason": redact_notification_text(reason),
             "containment_actions": actions,
-            "recent_audit_count": len(secure.recent_activity(limit=50)),
+            "recent_activity": secure.recent_activity(limit=50),
         }
-        raw = json.dumps(payload, sort_keys=True).encode("utf-8")
-        # Encrypt evidence snapshot with ephemeral AES-256-GCM key sealed with SHA-256 manifest
-        key = secrets.token_bytes(32)
-        nonce = secrets.token_bytes(12)
-        aad = f"jarvis-sentinel-evidence:{state}".encode("utf-8")
-        ct = AESGCM(key).encrypt(nonce, raw, aad)
-        envelope = {
-            "cipher": "AES-256-GCM",
-            "ts": payload["ts"],
-            "state": state,
-            "nonce": base64.b64encode(nonce).decode("ascii"),
-            "ciphertext": base64.b64encode(ct).decode("ascii"),
-            "plaintext_sha256": hashlib.sha256(raw).hexdigest(),
-        }
-        out_bytes = json.dumps(envelope, indent=2, sort_keys=True).encode("utf-8")
-        fname = f"evidence_{int(time.time())}_{secrets.token_hex(4)}.enc.json"
-        out_path = ev_dir / fname
-        out_path.write_bytes(out_bytes)
-        if os.name != "nt":
+        raw = json.dumps(payload, sort_keys=True)
+        try:
+            envelope: dict[str, Any] = {"protection": "owner", "box": owner_auth.seal(_EVIDENCE_PURPOSE, raw.encode("utf-8"))}
+        except PermissionError:
             try:
-                os.chmod(out_path, 0o600)
-            except OSError:
-                pass
+                envelope = {"protection": "os_account", "box": secure.protect(raw)}
+            except PermissionError:
+                return ""
+        out_bytes = json.dumps({**envelope, "ts": payload["ts"], "state": state}, indent=2, sort_keys=True).encode("utf-8")
+        ev_dir = self.sentinel_dir / "encrypted_evidence"
+        try:
+            ev_dir.mkdir(parents=True, exist_ok=True)
+            secure.write_atomic(ev_dir / f"evidence_{int(time.time())}_{secrets.token_hex(4)}.enc.json", out_bytes)
+        except OSError:
+            return ""
         return hashlib.sha256(out_bytes).hexdigest()
+
+    def list_evidence(self) -> list[dict[str, str]]:
+        """Names and states only. The contents need the owner's passphrase."""
+        out = []
+        for path in sorted((self.sentinel_dir / "encrypted_evidence").glob("evidence_*.enc.json"), reverse=True)[:100]:
+            try:
+                info = json.loads(path.read_text(encoding="utf-8"))
+                out.append({"name": path.name, "ts": str(info.get("ts", "")), "state": str(info.get("state", "")),
+                            "protection": str(info.get("protection", "lost_key"))})
+            except (OSError, ValueError, AttributeError):
+                out.append({"name": path.name, "ts": "", "state": "", "protection": "unreadable"})
+        return out
+
+    def open_evidence(self, name: str, *, owner_passphrase: str) -> dict[str, Any]:
+        """Read one evidence file as the owner."""
+        if not re.fullmatch(r"evidence_\d+_[0-9a-f]{8}\.enc\.json", str(name or "")):
+            raise ValueError("Choose an evidence file from the list.")
+        path = self.sentinel_dir / "encrypted_evidence" / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Choose an evidence file from the list.")
+        info = json.loads(path.read_text(encoding="utf-8"))
+        if info.get("protection") == "owner":
+            raw = owner_auth.open_sealed(owner_passphrase, _EVIDENCE_PURPOSE, info["box"])
+        elif info.get("protection") == "os_account":
+            owner_auth.require_owner(owner_passphrase, _EVIDENCE_PURPOSE)
+            raw = secure.unprotect(info["box"]).encode("utf-8")
+        else:
+            raise ValueError("This older evidence file was saved without a recoverable key and cannot be opened.")
+        secure.audit("sentinel_evidence_opened", {"name": name})
+        return json.loads(raw)
 
     # -----------------------------------------------------------------------
     # Redacted Alerts & Dashboard Snapshot (Section 15)
@@ -2007,6 +2059,8 @@ class SentinelShield:
             "vault_status": vault_status,
             "remote_devices": self.list_remote_devices(cfg),
             "incident_state": self.get_incident_state(),
+            "owner_sign_in": owner_auth.status(),
+            "evidence_files": len(self.list_evidence()),
             "monitoring_coverage": self.monitoring_coverage_status(cfg),
             "pending_approvals": self.list_pending_actions(20),
             "alerts": self.list_alerts(20),

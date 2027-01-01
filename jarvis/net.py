@@ -75,7 +75,7 @@ def allowed_endpoints(cfg: dict) -> set[tuple[str, str, int]]:
         if k:
             allowed.add(k)
 
-    canvas_feed = secure.get_secret("canvas_feed_url")
+    canvas_feed = secure.get_secret("canvas_feed_url") if secure.has_secret("canvas_feed_url") else ""
     if canvas_feed:
         c = _parse_endpoint(canvas_feed)
         if c:

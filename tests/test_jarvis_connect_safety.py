@@ -4,7 +4,9 @@ Every provider is mocked. No test opens a network connection or sends a real mes
 """
 from __future__ import annotations
 
+import hashlib
 import io
+import itertools
 import json
 import multiprocessing
 import re
@@ -22,6 +24,7 @@ import pytest
 
 from jarvis import config, net, notifications, secure
 
+PASS = "synthetic owner passphrase"  # Set up by the `owner` fixture.
 SMS = "authorized_sms"
 DEST = "+15550108888"
 SECRETS = {
@@ -84,7 +87,7 @@ class Transport:
 
 
 @pytest.fixture
-def rig(isolated_app, tmp_path):
+def rig(isolated_app, tmp_path, owner):
     cfg = isolated_app[0]
     cfg.update(
         allow_internet_tools=True,
@@ -110,7 +113,7 @@ class Rig:
 
     def paired(self, provider=SMS, **kw):
         r = self.gw.register_recipient(self.cfg, provider=provider, label="Owner",
-                                       destination=DESTINATIONS[provider], owner_approved=True, **kw)
+                                       destination=DESTINATIONS[provider], owner_passphrase=PASS, **kw)
         self.gw.verify_recipient(self.cfg, r["id"], r["verification_code"])
         return r["id"]
 
@@ -119,7 +122,7 @@ class Rig:
         res = self.gw.send_notification(self.cfg, assistant="jarvis", priority="normal", title="x", body="y",
                                         provider=provider, recipient_id=rid, is_test=True,
                                         **{"manual_approval": True, **kw})
-        return re.search(r"Test code (\d{6})", self.net.sent[before]).group(1), res
+        return re.search(r"Test code ([A-Z2-9]{4}-[A-Z2-9]{4})", self.net.sent[before]).group(1), res
 
     def approved(self, provider=SMS, **kw):
         rid = self.paired(provider, **kw)
@@ -176,7 +179,7 @@ def test_live_test_code_expires_and_limits_guesses(rig):
     code, _ = rig.test_send(rid)
     with pytest.raises(PermissionError, match="Send a new live test"):
         rig.gw.confirm_live_test(rig.cfg, rid, code, now=time.time() + notifications.LIVE_TEST_CODE_TTL_SECONDS + 5)
-    wrong = "000000"
+    wrong = "AAAA-AAAA"
     for _ in range(notifications.LIVE_TEST_MAX_CODE_ATTEMPTS):
         with pytest.raises(PermissionError, match="does not match"):
             rig.gw.confirm_live_test(rig.cfg, rid, wrong)
@@ -196,7 +199,8 @@ def _set_cfg(name, value):
 
 def _set_row(column, value):
     def change(rig, rid):
-        rig.gw._db.execute(f"UPDATE verified_recipients SET {column}=? WHERE id=?", (value, rid))
+        stored = secure.protect(value) if column == "destination" else value
+        rig.gw._db.execute(f"UPDATE verified_recipients SET {column}=? WHERE id=?", (stored, rid))
         rig.gw._db.commit()
     return change
 
@@ -381,7 +385,7 @@ def test_malformed_budget_blocks_paid_sends(rig, budget):
 
 @pytest.mark.parametrize("number", ["+447700900123", "+18765550123"])
 def test_unknown_country_price_is_refused(rig, number):
-    r = rig.gw.register_recipient(rig.cfg, provider=SMS, label="Abroad", destination=number, owner_approved=True)
+    r = rig.gw.register_recipient(rig.cfg, provider=SMS, label="Abroad", destination=number, owner_passphrase=PASS)
     rig.gw.verify_recipient(rig.cfg, r["id"], r["verification_code"])
     with pytest.raises(PermissionError, match="price"):
         rig.test_send(r["id"])
@@ -391,19 +395,23 @@ def test_unknown_country_price_is_refused(rig, number):
     assert rig.spent() == 0.25
 
 
-@pytest.mark.parametrize("text", ["A" * 400, "Réunion 🔔 " * 40])
-def test_sms_stays_within_one_paid_segment(rig, text):
-    rid = rig.approved()
-    bodies = []
+def all_messages():
+    """Every message that an outside service could ever get."""
+    for event, template in notifications.EXTERNAL_TEMPLATES.items():
+        names = list(template.fields)
+        for combination in itertools.product(*template.fields.values()):
+            for assistant in ([template.assistant] if template.assistant else notifications.ASSISTANTS):
+                for priority in notifications._PRIORITY_WORDS:
+                    yield notifications.render_external(assistant, priority, event, dict(zip(names, combination)))
 
-    def capture(req, _cfg, **_k):
-        bodies.append(urllib.parse.parse_qs(req.data.decode())["Body"][0])
-        return _Reply(GOOD)
 
-    rig.gw._http_opener = capture
-    rig.send(rid, title="Alert", body=text)
-    limit = 160 if bodies[0].isascii() else 70
-    assert len(bodies[0].encode("utf-16-le")) // 2 <= limit
+def test_every_message_is_one_plain_paid_segment():
+    messages = set(all_messages())
+    assert len(messages) > 100
+    for message in messages:
+        text = f"JARVIS: {message.title} - {message.body}"
+        assert text.isascii() and "{" not in text and "\n" not in text
+        assert len(text) <= 160
 
 
 # --- Retries and unclear provider replies ----------------------------------
@@ -552,40 +560,187 @@ def test_secret_across_the_length_limit_is_still_found(rig, provider):
     assert "AKIAIOSF" not in rig.stored() + "".join(rig.net.sent)
 
 
-def test_balance_stays_on_this_computer(rig):
-    rid = rig.approved("telegram_bot")
-    text = "Account balance is $48,210.55"
-    assert rig.send(rid, "telegram_bot", body=text)["redacted"] is True
-    assert "48,210.55" not in "".join(rig.net.sent)
-    assert rig.send("", "local_desktop", body=text)["body"] == text
+PRIVATE = "Dr. Rivera moved the appointment, balance is $48,210.55"
 
 
-@pytest.mark.parametrize("text", ["GPU reached 80C at 14:05", "Order 1234567890123 shipped", "Backup took 12 minutes",
-                                  "Reset your password soon", "Build 2027.01.02-1830 passed"])
-def test_ordinary_text_is_not_withheld(rig, text):
-    assert notifications.sanitize_external_notification("jarvis", "Update", text)["redacted"] is False
-    assert notifications.sanitize_local_notification("Update", text)["body"] == text
+@pytest.mark.parametrize("provider", list(DESTINATIONS))
+def test_written_text_never_leaves_this_computer(rig, provider):
+    """No filter decides what is private. The words an assistant writes are simply not sent."""
+    rid = rig.approved(provider)
+    result = rig.send(rid, provider, title=PRIVATE, body=PRIVATE)
+    assert len(rig.net.sent) == 1
+    for word in ("Rivera", "appointment", "48,210"):
+        assert word not in rig.net.sent[0]
+    assert "Sentinel has a high priority notice for you." in rig.net.sent[0]
+    # The owner can see both the local text and exactly what was sent.
+    history = rig.gw.delivery_history(1)[0]
+    assert history["body"] == PRIVATE
+    assert history["sent_text"] == result["sent_text"] == "Sentinel notice: Sentinel has a high priority notice for you. Open JARVIS on your computer."
 
 
-def test_title_cannot_add_headers(rig):
-    rid = rig.approved("ntfy_authenticated")
-    headers = []
-
-    def capture(req, _cfg, **_k):
-        headers.append(dict(req.headers))
-        return _Reply(GOOD)
-
-    rig.gw._http_opener = capture
-    rig.send(rid, "ntfy_authenticated", title="Alert\r\nX-Injected: yes")
-    rig.send(rid, "ntfy_authenticated", title="Café 🔔")
-    assert "X-Injected" not in headers[0] and "\n" not in headers[0]["Title"] and "\r" not in headers[0]["Title"]
-    assert headers[1]["Title"].startswith("=?UTF-8?B?") and headers[1]["Title"].isascii()
-
-
-def test_provider_error_text_hides_credentials(rig):
+@pytest.mark.parametrize("event, values", [
+    ("anything", None), ("", None), (None, None), ({"review": 1}, None),
+    ("review", {"note": PRIVATE}), ("hardware_warning", None), ("hardware_warning", {"part": PRIVATE}),
+    ("hardware_warning", {"part": "battery", "note": PRIVATE}), ("hardware_warning", {"part": ["battery"]}),
+    ("financial_review", None),  # belongs to Scrooge
+])
+def test_unapproved_message_is_refused(rig, event, values):
     rid = rig.approved()
-    rig.net.outcome = RuntimeError(f"failed with {SECRETS['twilio_auth_token']}")
-    assert SECRETS["twilio_auth_token"] not in json.dumps(rig.send(rid)) + rig.stored()
+    with pytest.raises(ValueError):
+        rig.gw.send_notification(rig.cfg, assistant="pc_health", priority="high", title="x", body="y", event=event,
+                                 values=values, provider=SMS, recipient_id=rid)
+    assert rig.net.sent == []
+
+
+@pytest.mark.parametrize("count", [-1, 100, True, 5.0, "5", "5 at 3pm", None])
+def test_message_number_must_be_a_small_whole_number(count):
+    with pytest.raises(ValueError):
+        notifications.render_external("jarvis", "normal", "daily_summary", {"count": count})
+
+
+def test_look_alike_text_class_is_refused():
+    class Sneaky(str):
+        def __format__(self, _spec):
+            return PRIVATE
+
+    with pytest.raises(ValueError):
+        notifications.render_external("pc_health", "high", "hardware_warning", {"part": Sneaky("battery")})
+
+
+@pytest.mark.parametrize("provider", list(DESTINATIONS))
+def test_adapters_accept_only_an_approved_message(rig, provider):
+    with pytest.raises(notifications.NotificationError, match="Only approved messages"):
+        rig.gw._deliver(provider, rig.cfg, {}, DESTINATIONS[provider], "free text", "normal")
+    assert rig.net.sent == []
+
+
+def test_ordinary_text_is_kept_locally():
+    for text in ("GPU reached 80C at 14:05", "Order 1234567890123 shipped", "Backup took 12 minutes",
+                 "Reset your password soon", "Build 2027.01.02-1830 passed"):
+        assert notifications.sanitize_local_notification("Update", text)["body"] == text
+
+
+# --- Provider errors that repeat the message -------------------------------
+
+def _echo_http(text):
+    return urllib.error.HTTPError(f"https://api.test/{text}", 400, text, {"X": text}, io.BytesIO(text.encode()))
+
+
+ECHOES = {
+    "refused with the message": _echo_http,
+    "server error with the message": lambda t: urllib.error.HTTPError("https://api.test", 500, t, {}, io.BytesIO(t.encode())),
+    "connection error": lambda t: urllib.error.URLError(t),
+    "connection refused": lambda t: urllib.error.URLError(ConnectionRefusedError(t)),
+    "unexpected exception": RuntimeError,
+    "allowlist": net.NetworkBlockedError,
+    "permission": PermissionError,
+    "email refused": lambda t: smtplib.SMTPDataError(550, t.encode()),
+    "email sign-in": lambda t: smtplib.SMTPAuthenticationError(535, t.encode()),
+    "reply that is not JSON": lambda t: t.encode(),
+    "JSON error": lambda t: {"ok": False, "error": t, "description": t, "message": t, "status": t},
+    "accepted reply": lambda t: {"ok": True, "sid": t, "messages": [{"id": t}], "id": t, "description": t},
+}
+
+
+@pytest.mark.parametrize("provider", list(DESTINATIONS))
+@pytest.mark.parametrize("kind", list(ECHOES))
+def test_provider_that_repeats_the_message_cannot_leak_it(rig, provider, kind, capsys, caplog):
+    """A provider's answer can hold the live-test code, a credential, or the address. None of it is kept."""
+    rid = rig.paired(provider)
+    seen = []
+
+    def echo(text):
+        seen.append(text)
+        outcome = ECHOES[kind](f"rejected: {text} {' '.join(SECRETS.values())} {DESTINATIONS[provider]}")
+        if isinstance(outcome, Exception):
+            raise outcome
+        return _Reply(outcome)
+
+    rig.gw._http_opener = lambda req, _cfg, **_k: echo(urllib.parse.unquote_plus(req.data.decode()) + json.dumps(dict(req.headers)))
+    rig.gw._smtp_sender = lambda _cfg, _dest, title, body: echo(title + body)
+    result = rig.gw.send_notification(rig.cfg, assistant="jarvis", priority="normal", title="x", body="y", provider=provider,
+                                      recipient_id=rid, is_test=True, manual_approval=True)
+    code = re.search(r"Test code ([A-Z2-9]{4}-[A-Z2-9]{4})", seen[0]).group(1)
+    shown = [json.dumps(result), json.dumps(rig.gw.dashboard_state(rig.cfg)), rig.stored(), *capsys.readouterr(), caplog.text]
+    for private in (code, code.replace("-", ""), "rejected:", *SECRETS.values(), DESTINATIONS[provider]):
+        for place in shown:
+            assert private not in place
+    with pytest.raises(notifications.LiveTestRequiredError):
+        rig.send(rid, provider)
+
+
+def test_live_test_code_cannot_be_found_from_the_database(rig):
+    """The code is kept as a slow salted hash, and typing it in lower case or without the hyphen works."""
+    rid = rig.paired()
+    code, _ = rig.test_send(rid)
+    row = rig.gw._db.execute("SELECT * FROM verified_recipients WHERE id=?", (rid,)).fetchone()
+    for spelling in (code, code.replace("-", ""), code.lower()):
+        assert spelling not in json.dumps(row)
+        for value in row:
+            assert hashlib.sha256(spelling.encode()).hexdigest() != value
+    assert rig.gw.confirm_live_test(rig.cfg, rid, " " + code.lower().replace("-", "") + " ")["live_test_succeeded"] is True
+
+
+# --- Who may add a recipient, and how it is stored -------------------------
+
+@pytest.mark.parametrize("passphrase", ["", "true", "wrong passphrase here"])
+def test_outside_recipient_needs_the_owner_passphrase(rig, passphrase):
+    with pytest.raises(PermissionError):
+        rig.gw.register_recipient(rig.cfg, provider=SMS, label="Other", destination="+15550103333", owner_passphrase=passphrase)
+    assert rig.gw.list_recipients(rig.cfg) == []
+
+
+@pytest.mark.parametrize("provider", list(DESTINATIONS))
+def test_address_is_encrypted_on_disk_and_removed_on_revoke(rig, provider):
+    rid = rig.approved(provider)
+    rig.send(rid, provider)
+    assert DESTINATIONS[provider] not in rig.stored() + json.dumps(rig.gw.dashboard_state(rig.cfg))
+    rig.gw.revoke_recipient(rid)
+    assert rig.gw._db.execute("SELECT destination FROM verified_recipients").fetchone() == ("",)
+
+
+def test_address_that_cannot_be_decrypted_is_not_used(rig):
+    rid = rig.approved()
+    rig.gw._db.execute("UPDATE verified_recipients SET destination='dpapi:AAAA'")
+    rig.gw._db.commit()
+    with pytest.raises(PermissionError, match="decrypt"):
+        rig.send(rid)
+    assert rig.net.sent == []
+    assert rig.gw.list_recipients(rig.cfg)[0]["live_test_succeeded"] is False
+
+
+@pytest.mark.parametrize("can_encrypt", [True, False])
+def test_old_plain_address_is_encrypted_or_removed(rig, monkeypatch, can_encrypt):
+    rid = rig.approved()
+    rig.gw._db.execute("UPDATE verified_recipients SET destination=?", (DEST,))
+    rig.gw._db.commit()
+    rig.gw.close()
+    if not can_encrypt:
+        def unavailable(*_a, **_k):
+            raise OSError("not available")
+        monkeypatch.setattr(secure, "_dpapi", unavailable)
+    rig.gw = rig.gateway()
+    stored, revoked = rig.gw._db.execute("SELECT destination, revoked FROM verified_recipients WHERE id=?", (rid,)).fetchone()
+    rig.gw.close()
+    assert DEST not in stored + rig.stored()
+    if can_encrypt:
+        assert secure.unprotect(stored) == DEST and not revoked
+    else:
+        assert stored == "" and revoked
+
+
+def test_unreadable_credentials_block_sending(rig):
+    """Encrypted storage that cannot be opened must not look like an empty setup."""
+    rid = rig.approved()
+
+    def unreadable(_name, _default=""):
+        raise secure.SecretsUnreadableError("unreadable")
+
+    rig.gw._get_secret = unreadable
+    with pytest.raises(PermissionError):
+        rig.send(rid)
+    assert rig.net.sent == []
+    rig.gw.dashboard_state(rig.cfg)
 
 
 def test_stored_approval_does_not_contain_credentials(rig):

@@ -231,17 +231,21 @@ def audit_posture(cfg: dict, *, include_nomad: bool = False, live_port: int | No
         kl = k.lower()
         if any(tok in kl for tok in ("password", "api_key", "secret", "token")) and cfg.get(k):
             config_secrets.append(k)
+    store = secure.secrets_status()
     checks.append({
         "id": "secret_storage",
         "label": "Credential isolation",
-        "status": "pass" if not config_secrets else "warn",
+        "status": "fail" if store == "unreadable" else "pass" if not config_secrets else "warn",
         "verification_level": "observed_runtime_state",
         "evidence": {
             "config_secret_keys_found": config_secrets,
             "secrets_file_exists": secure.SECRETS_PATH.is_file(),
+            "credential_store": store,
         },
         "detail": (
-            f"Observed: 0 credential keys in config.json (secrets path: {secure.SECRETS_PATH.name})."
+            f"The saved credentials cannot be decrypted. They were kept and are not used. {secure.RECOVER_HINT}"
+            if store == "unreadable"
+            else f"Observed: 0 credential keys in config.json (secrets path: {secure.SECRETS_PATH.name})."
             if not config_secrets
             else f"Potential secret keys found in config.json: {', '.join(config_secrets)}"
         ),

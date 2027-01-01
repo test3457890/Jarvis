@@ -158,7 +158,8 @@ def test_identity_vault_fail_closed_and_full_lifecycle(tmp_path):
     # Delete record then restore from encrypted backup
     assert vault.delete_record(rec["id"]) is True
     assert vault.list_records() == []
-    vault.restore_encrypted_backup(backup_file, "Backup-Passphrase-2026!")
+    preview = vault.preview_restore(backup_file, "Backup-Passphrase-2026!")
+    vault.restore_encrypted_backup(backup_file, "Backup-Passphrase-2026!", confirmation=preview["confirmation"])
     assert len(vault.list_records()) == 1
 
     # Explicit secure deletion requires exact confirmation phrase
@@ -432,7 +433,7 @@ def test_footprint_removal_approval_unlawful_block_and_recovery_playbooks(isolat
 # 5. Remote Defensive Ops, Replay Rejection, Lockdown & Anti-Self-Unlock
 # ---------------------------------------------------------------------------
 
-def test_remote_devices_replay_protection_and_anti_self_unlock(isolated_app, tmp_path):
+def test_remote_devices_replay_protection_and_anti_self_unlock(isolated_app, tmp_path, owner):
     cfg, _, _, _ = isolated_app
     vault = identity_vault.IdentityVault(tmp_path / "vault3", backend=_FakeOSKeyBackend(), scrypt_n=2**12)
     vault.initialize("Synthetic-Passphrase-Remote!")
@@ -533,52 +534,26 @@ def test_remote_devices_replay_protection_and_anti_self_unlock(isolated_app, tmp
         assert sessions.validate(tok) is False  # Revoked session cannot be reused!
         assert shield.get_incident_state()["state"] == "LOCKDOWN"
 
-        # Sentinel / AI CANNOT unlock itself!
-        with pytest.raises(PermissionError, match="CANNOT unlock"):
-            shield.transition_incident_state(cfg, "NORMAL", reason="auto-reset", actor="sentinel")
-        with pytest.raises(PermissionError, match="CANNOT unlock"):
-            shield.transition_incident_state(cfg, "NORMAL", reason="ai-reset", actor="ai")
+        # Nobody can unlock without a recovery token, whatever they call themselves
+        for actor in ("sentinel", "ai", "owner"):
+            with pytest.raises(PermissionError, match="owner passphrase"):
+                shield.transition_incident_state(cfg, "RECOVERY_REVIEW", reason="reset", actor=actor)
 
-        # Even owner cannot skip RECOVERY_REVIEW directly to NORMAL
-        ch1 = shield.issue_recovery_challenge(caller_role="owner")
+        # Even the owner cannot skip RECOVERY_REVIEW
         with pytest.raises(PermissionError, match="RECOVERY_REVIEW"):
-            shield.transition_incident_state(
-                cfg,
-                "NORMAL",
-                reason="skip review",
-                actor="owner",
-                owner_authenticated=True,
-                recovery_token=ch1["recovery_token"],
-            )
+            shield.issue_recovery_challenge(owner_passphrase=owner[0], target_state="NORMAL")
+        ch1 = shield.issue_recovery_challenge(owner_passphrase=owner[0], target_state="RECOVERY_REVIEW")
+        with pytest.raises(PermissionError, match="RECOVERY_REVIEW"):
+            shield.transition_incident_state(cfg, "NORMAL", reason="skip review", recovery_token=ch1["recovery_token"])
 
-        # Owner controlled two-step recovery: LOCKDOWN -> RECOVERY_REVIEW -> NORMAL
+        # Controlled two-step recovery: LOCKDOWN -> RECOVERY_REVIEW -> NORMAL
         shield.transition_incident_state(
-            cfg,
-            "RECOVERY_REVIEW",
-            reason="Owner reviewed evidence and clean scan",
-            actor="owner",
-            owner_authenticated=True,
-            recovery_token=ch1["recovery_token"],
-        )
-        # Replaying recovery token is rejected
-        with pytest.raises(PermissionError, match="challenge token"):
-            shield.transition_incident_state(
-                cfg,
-                "NORMAL",
-                reason="replay token",
-                actor="owner",
-                owner_authenticated=True,
-                recovery_token=ch1["recovery_token"],
-            )
-        ch2 = shield.issue_recovery_challenge(caller_role="owner")
+            cfg, "RECOVERY_REVIEW", reason="Owner reviewed evidence and clean scan", recovery_token=ch1["recovery_token"])
+        with pytest.raises(PermissionError, match="owner passphrase"):
+            shield.transition_incident_state(cfg, "NORMAL", reason="replay token", recovery_token=ch1["recovery_token"])
+        ch2 = shield.issue_recovery_challenge(owner_passphrase=owner[0], target_state="NORMAL")
         final_st = shield.transition_incident_state(
-            cfg,
-            "NORMAL",
-            reason="Recovery review complete",
-            actor="owner",
-            owner_authenticated=True,
-            recovery_token=ch2["recovery_token"],
-        )
+            cfg, "NORMAL", reason="Recovery review complete", recovery_token=ch2["recovery_token"])
         assert final_st["state"] == "NORMAL"
         assert final_st["state_file_integrity_ok"] is True
 
