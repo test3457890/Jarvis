@@ -6,6 +6,7 @@ __pycache__/
 *.bak
 *.log
 secrets*.bin
+hud-opener.json
 secrets.lock
 actions.log
 canvas.ics

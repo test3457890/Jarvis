@@ -238,7 +238,7 @@ def test_phase1_http_endpoints_enforce_auth_and_lockdown(tmp_path, monkeypatch):
     app = jarvis_main.App(cfg, use_voice=False)
     server = webui.serve(app, port)
     base = f"http://127.0.0.1:{port}"
-    with urllib.request.urlopen(base + "/", timeout=5) as resp:
+    with urllib.request.urlopen(server.open_url(), timeout=5) as resp:
         html = resp.read().decode("utf-8")
     m = _re.search(r"\bKEY\s*=\s*['\"]([^'\"]+)['\"]", html)
     assert m, "Session key not found in HUD HTML"

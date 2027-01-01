@@ -2,7 +2,8 @@
 
 Security: it listens on 127.0.0.1 only (not your network), rejects requests whose Host
 isn't this PC (stops DNS-rebinding tricks), rejects other websites (Origin check), and
-every action needs a random session key that only the page Jarvis served knows."""
+every action needs a random session key. Only a page opened with a one-time ticket gets a key,
+so another program cannot get one by reading the page address."""
 import json
 import queue
 import secrets
@@ -12,11 +13,12 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import assistants, config, images, secure, vision
+from . import assistants, config, hud_access, images, secure, vision
 
 UI_FILE = Path(__file__).with_name("ui.html")
 CC_DIR = Path(__file__).with_name("static") / "cc"
 REQUEST_BODY_TIMEOUT = 10
+TICKET_SECONDS = 60
 
 
 class SessionManager:
@@ -27,29 +29,31 @@ class SessionManager:
         self._lock = threading.Lock()
         self._sessions: dict[str, float] = {}
         self._revoked: set[str] = set()
-        self._primary_token: str | None = None
-
-    def current_or_issue(self, *, now: float | None = None) -> str:
-        ts = time.monotonic() if now is None else float(now)
-        with self._lock:
-            if (
-                self._primary_token
-                and self._primary_token not in self._revoked
-                and self._sessions.get(self._primary_token, 0.0) > ts
-            ):
-                return self._primary_token
-            tok = secrets.token_urlsafe(24)
-            self._sessions[tok] = ts + self.ttl_seconds
-            self._primary_token = tok
-            return tok
+        self._tickets: dict[str, float] = {}
 
     def issue(self, *, now: float | None = None) -> str:
         ts = time.monotonic() if now is None else float(now)
         tok = secrets.token_urlsafe(24)
         with self._lock:
+            self._sessions = {t: exp for t, exp in self._sessions.items() if exp >= ts}
             self._sessions[tok] = ts + self.ttl_seconds
-            self._primary_token = tok
         return tok
+
+    def ticket(self, *, now: float | None = None) -> str:
+        """A short-lived code that signs in one page, once."""
+        ts = time.monotonic() if now is None else float(now)
+        code = secrets.token_urlsafe(24)
+        with self._lock:
+            self._tickets = {t: exp for t, exp in self._tickets.items() if exp >= ts}
+            self._tickets[code] = ts + TICKET_SECONDS
+        return code
+
+    def redeem(self, code: str, *, now: float | None = None) -> str | None:
+        """Swap a ticket for a session key. Returns None when the ticket is unknown, used or too old."""
+        ts = time.monotonic() if now is None else float(now)
+        with self._lock:
+            expires = self._tickets.pop(code, None)
+        return self.issue(now=now) if expires is not None and ts <= expires else None
 
     def validate(self, candidate: str, *, now: float | None = None) -> bool:
         if not candidate:
@@ -71,8 +75,6 @@ class SessionManager:
             existed = token in self._sessions
             self._sessions.pop(token, None)
             self._revoked.add(token)
-            if self._primary_token == token:
-                self._primary_token = None
         if existed:
             secure.audit("sentinel_session_revoked", {"scope": "single"})
         return existed
@@ -82,7 +84,7 @@ class SessionManager:
             count = len(self._sessions)
             self._revoked.update(self._sessions.keys())
             self._sessions.clear()
-            self._primary_token = None
+            self._tickets.clear()
         secure.audit("sentinel_session_revoked", {"scope": "all", "count": count})
         return count
 
@@ -163,12 +165,15 @@ def serve(app, port: int):
             if origin and origin not in allowed_origins:
                 return False
             key = self.headers.get("X-Jarvis-Key", "")
-            if sessions.validate(key):
-                return True
-            client = (self.client_address[0] if self.client_address else "local")
-            if not auth_limiter.allow(f"hud_auth_fail:{client}", 30, 60.0) and auth_limiter.allow("hud_auth_report", 1, 600.0):
+            return sessions.validate(key)
+
+        def _refuse(self):
+            """Answer a request without a valid key. Valid keys are checked first, so this cannot lock out the owner."""
+            if auth_limiter.allow("hud_auth_fail", 30, 60.0):
+                return self._json({"error": "forbidden"}, 403)
+            if auth_limiter.allow("hud_auth_report", 1, 600.0):
                 secure.audit("hud_auth_failures", {"limit": 30, "window_s": 60})
-            return False
+            return self._json({"error": "forbidden"}, 429)
 
         def _drain_rejected_body(self):
             """Consume only bytes already arriving for a rejected POST before Windows closes it."""
@@ -188,10 +193,15 @@ def serve(app, port: int):
                 if origin and origin not in allowed_origins:
                     return self._json({"error":"forbidden"},403)
                 return self._json({"ok":True,"service":"jarvis"})
-            if self.path == "/":
+            route, _, query = self.path.partition("?")
+            if route in ("/", "/open"):
+                # The plain address has no key. A page that was signed in keeps its key for a reload.
+                key = ""
+                if route == "/open":
+                    key = sessions.redeem(query.partition("ticket=")[2]) or ""
                 theme = app.cfg.get("theme")
                 mode = app.cfg.get("mode")
-                page = (UI_FILE.read_text(encoding="utf-8").replace("__JARVIS_KEY__", sessions.current_or_issue())
+                page = (UI_FILE.read_text(encoding="utf-8").replace("__JARVIS_KEY__", key)
                         .replace("__JARVIS_THEME__", theme if theme in config.THEMES else "hud")
                         .replace("__JARVIS_MODE__", mode if mode in config.MODES else "everyday")
                         .replace("__JARVIS_VIEW__", app.cfg.get("workspace_view") if app.cfg.get("workspace_view") in config.WORKSPACE_VIEWS else "classic")
@@ -215,7 +225,6 @@ def serve(app, port: int):
                     return self._json({"error": "Modern Command Center bundle not built yet."}, 503)
                 page = (
                     cc_index.read_text(encoding="utf-8")
-                    .replace("__JARVIS_KEY__", sessions.current_or_issue())
                     .replace("__JARVIS_THEME__", app.cfg.get("theme") if app.cfg.get("theme") in config.THEMES else "hud")
                 )
                 csp = ("default-src 'self'; script-src 'self' 'unsafe-inline'; "
@@ -247,8 +256,9 @@ def serve(app, port: int):
                 )
                 return self._send(200, target.read_bytes(), ctype)
             if self.path.startswith("/api/events"):
-                if not sessions.validate(self.path.partition("key=")[2]):
-                    return self._json({"error": "forbidden"}, 403)
+                key = self.path.partition("key=")[2]
+                if not sessions.validate(key):
+                    return self._refuse()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-cache")
@@ -258,6 +268,8 @@ def serve(app, port: int):
                     while True:
                         try:
                             ev = q.get(timeout=15)
+                            if not sessions.validate(key):  # Signed out or expired since the page connected.
+                                break
                             self.wfile.write(f"data: {json.dumps(ev)}\n\n".encode())
                         except queue.Empty:
                             self.wfile.write(b": ping\n\n")
@@ -268,7 +280,7 @@ def serve(app, port: int):
                     bus.unsubscribe(q)
                 return
             if not self._authed():
-                return self._json({"error": "forbidden"}, 403)
+                return self._refuse()
             if self.path in ("/api/scrooge","/api/session","/api/pc-health"):
                 operation={"/api/scrooge":app.scrooge_operation,"/api/session":app.session_operation,"/api/pc-health":app.pc_health_operation}[self.path]
                 try:self._json(operation())
@@ -379,9 +391,19 @@ def serve(app, port: int):
                 self._json({"error": "not found"}, 404)
 
         def do_POST(self):
-            if not self._host_ok() or not self._authed():
+            if not self._host_ok():
                 self._drain_rejected_body()
                 return self._json({"error": "forbidden"}, 403)
+            if self.path == "/api/open":
+                # Only a program that can read this account's files has the key. Browsers always send an Origin here.
+                offered = self.headers.get(hud_access.OPENER_HEADER, "")
+                if self.headers.get("Origin") or not secrets.compare_digest(offered.encode(), opener_key.encode()):
+                    self._drain_rejected_body()
+                    return self._refuse()
+                return self._json({"ticket": sessions.ticket()})
+            if not self._authed():
+                self._drain_rejected_body()
+                return self._refuse()
             try:
                 lengths = self.headers.get_all("Content-Length", [])
                 if len(lengths) != 1 or self.headers.get("Transfer-Encoding"):
@@ -573,7 +595,9 @@ def serve(app, port: int):
                 self._json({"error": "not found"}, 404)
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    opener_key = hud_access.publish(port)  # Only after the port is ours, so a second start cannot replace the key.
     server.daemon_threads = True
     server.session_manager = sessions
+    server.open_url = lambda: f"http://127.0.0.1:{port}/open?ticket={sessions.ticket()}"
     threading.Thread(target=server.serve_forever, daemon=True, name="web").start()
     return server

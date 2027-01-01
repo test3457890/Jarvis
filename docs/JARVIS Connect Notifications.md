@@ -22,6 +22,18 @@ JARVIS Connect is the centralized, outbound-only notification gateway shared by 
 
 JARVIS **never** purchases messaging credits or activates subscriptions automatically (`AUTO_PURCHASE_CREDITS = False`, `AUTO_ACTIVATE_SUBSCRIPTIONS = False`).
 
+### Saving a Service Login
+
+Run this yourself in a terminal. It asks for the owner passphrase, hides what you type, and saves it encrypted:
+
+```
+python -m jarvis connect-credentials                       list the services and what is saved
+python -m jarvis connect-credentials whatsapp_cloud        save a login
+python -m jarvis connect-credentials whatsapp_cloud --remove
+```
+
+The services are `whatsapp_cloud`, `ntfy_authenticated`, `telegram_bot`, `approved_email` and `authorized_sms`. Saving a login does not turn a service on. A changed login voids earlier live tests. `approved_email` uses the same login as direct email in `python -m jarvis setup`. This needs Windows, because saved logins are encrypted with the Windows account.
+
 ## 3. Priorities, Quiet Hours, Deduplication & Circuit Breakers
 
 - **Priorities**: `critical`, `high`, `normal`, `daily_summary`, `silent_log`.

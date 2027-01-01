@@ -1,11 +1,13 @@
 """Start Jarvis.
 
     python -m jarvis            voice + on-screen HUD (default)
+    python -m jarvis open       show the HUD of the Jarvis that is already running
     python -m jarvis --text     chat in this terminal
     python -m jarvis setup      your name, Canvas, email (secrets are encrypted)
     python -m jarvis doctor     check that everything is installed
     python -m jarvis briefing   speak a briefing and exit
     python -m jarvis owner-setup      set the owner passphrase (owner-change and owner-reset replace it)
+    python -m jarvis connect-credentials  save a login for an outside notification service
     python -m jarvis secrets-recover  restore saved credentials that cannot be read
 """
 import argparse
@@ -1217,7 +1219,7 @@ class App:
             return companion.list_devices(self.memory, self.cfg)
         action = str(data.get("action") or "").strip().lower()
         if action == "pair_code":
-            return companion.create_pairing_code(self.cfg)
+            return companion.create_pairing_code(self.cfg, owner_passphrase=str(data.get("owner_passphrase") or ""))
         if action == "complete_pair":
             return companion.complete_pairing(
                 self.memory, self.cfg,
@@ -2612,6 +2614,55 @@ def owner_command(command):
         return 1
 
 
+# What each outside service needs: saved name, question, hidden while typing, and the accepted form.
+CONNECT_CREDENTIALS = {
+    "whatsapp_cloud": (("whatsapp_cloud_token", "Access token", True, r"\S+"),
+                       ("whatsapp_phone_number_id", "Phone number ID", False, r"\d{6,24}")),
+    "ntfy_authenticated": (("ntfy_access_token", "Access token", True, r"\S+"),),
+    "telegram_bot": (("telegram_bot_token", "Bot token", True, r"\S+"),),
+    "approved_email": (("smtp_user", "Email address", False, r"[^@\s]+@[^@\s]+"),
+                       ("smtp_host", "SMTP server, such as smtp.gmail.com", False, r"[A-Za-z0-9.-]+"),
+                       ("smtp_password", "App password", True, r".+")),
+    "authorized_sms": (("twilio_account_sid", "Twilio Account SID", False, r"AC[0-9a-fA-F]{32}"),
+                       ("twilio_auth_token", "Twilio auth token", True, r"\S+"),
+                       ("twilio_from_number", "Twilio number, such as +15550100000", False, r"\+\d{8,15}")),
+}
+
+
+def connect_credentials(arguments):
+    """Save or remove the login for one outside notification service. This never turns a service on."""
+    parser = argparse.ArgumentParser(prog="jarvis connect-credentials", description=connect_credentials.__doc__)
+    parser.add_argument("service", nargs="?", choices=tuple(CONNECT_CREDENTIALS))
+    parser.add_argument("--remove", action="store_true", help="delete the saved login for this service")
+    args = parser.parse_args(arguments)
+    if not args.service:
+        for service, fields in CONNECT_CREDENTIALS.items():
+            print(f"{service}: {'saved' if all(secure.has_secret(field[0]) for field in fields) else 'not saved'}")
+        return 0
+    if not _at_terminal():
+        print("Run this command yourself in a terminal on this computer.")
+        return 1
+    try:
+        secure.protect("check")  # Stop before asking for anything when this system cannot encrypt it.
+        owner_auth.require_owner(getpass.getpass("Owner passphrase (hidden): "), "connect_credentials")
+        values = {}
+        for name, question, hidden, form in CONNECT_CREDENTIALS[args.service]:
+            if not args.remove:
+                values[name] = (getpass.getpass(f"{question} (hidden): ") if hidden else input(f"{question}: ")).strip()
+                if not re.fullmatch(form, values[name]):
+                    print(f"{question}: this does not have the expected form. Nothing was saved.")
+                    return 1
+            else:
+                values[name] = ""
+        secure.set_secrets(values)
+        secure.audit("connect_credentials_changed", {"service": args.service, "removed": args.remove})
+    except (PermissionError, OSError) as error:
+        print(str(error))
+        return 1
+    print("Removed." if args.remove else "Saved with encryption. The service stays off until you turn it on, and each recipient needs a new live test.")
+    return 0
+
+
 def open_evidence(name):
     """List saved incident evidence, or show one file after the owner passphrase."""
     from . import sentinel_shield
@@ -2674,13 +2725,15 @@ def main(argv=None):
         finally:
             shield.close()
         return 0
+    if argv and argv[0] == "connect-credentials":
+        return connect_credentials(argv[1:])
     if argv and argv[0] in ("owner-setup", "owner-change", "owner-reset", "secrets-recover"):
         return owner_command(argv[0])
     if argv and argv[0] in ("reference", "knowledge"):
         from . import reference, knowledge
         return (reference if argv[0] == "reference" else knowledge).cli(argv[1:])
     p = argparse.ArgumentParser(prog="jarvis", description="Offline personal assistant")
-    p.add_argument("command", nargs="?", default="run", choices=["run", "doctor", "voice-check", "briefing", "setup", "security-audit", "watchdog"])
+    p.add_argument("command", nargs="?", default="run", choices=["run", "open", "doctor", "voice-check", "briefing", "setup", "security-audit", "watchdog"])
     p.add_argument("--text", action="store_true", help="chat in the terminal instead of by voice")
     p.add_argument("--no-voice", action="store_true", help="don't use the microphone")
     p.add_argument("--mode", choices=config.MODES, help="Start in this mode")
@@ -2745,38 +2798,54 @@ def main(argv=None):
             app.shutdown()
         return 0
 
+    from . import hud_access
     from .webui import serve
-    app = App(cfg, use_voice=not args.no_voice and cfg.get("voice_enabled", True), start_watchdog=True)
     port = cfg.get("web_port", 8765)
-    serve(app, port)
+
+    def show(url):
+        if (args.native or args.floating) and platform_compat.host_info()["display"] != "headless":
+            from . import native_shell
+            if native_shell.launch_native_window(url, floating=bool(args.floating)):
+                return True
+            print("[native] pywebview not installed; falling back to default browser HUD.")
+        platform_compat.open_hud_url(url)
+        return False
+
+    if args.command == "open" or not args.no_browser:
+        running = hud_access.signed_in_url(port)
+        if running:
+            print("Jarvis is already running. Opening it.")
+            show(running)
+            return 0
+        if args.command == "open":
+            print("Jarvis is not running. Start it with: python -m jarvis")
+            return 1
+    app = App(cfg, use_voice=not args.no_voice and cfg.get("voice_enabled", True), start_watchdog=True)
+    server = serve(app, port)
     url = f"http://127.0.0.1:{port}"
     print(f"Jarvis HUD: {url}   (Ctrl+C to quit)")
+    print("Open it again with: python -m jarvis open")
     hk_mgr = None
     tray_icon = None
     if args.hotkeys:
         from . import hotkeys
         hk_mgr = hotkeys.GlobalHotkeyManager(
-            on_summon=lambda: platform_compat.open_hud_url(url),
+            on_summon=lambda: platform_compat.open_hud_url(server.open_url()),
             on_kill_switch=app.stop,
         )
         hk_mgr.start()
     if args.tray:
         from . import tray
         tray_icon = tray.SystemTrayIcon(
-            on_open=lambda: platform_compat.open_hud_url(url),
+            on_open=lambda: platform_compat.open_hud_url(server.open_url()),
             on_stop=app.stop,
         )
         tray_icon.start()
     if os.environ.get("JARVIS_WATCHDOG_CHILD") == "1" and os.name != "nt":
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
-        if (args.native or args.floating) and not args.no_browser and platform_compat.host_info()["display"] != "headless":
-            from . import native_shell
-            if native_shell.launch_native_window(url, floating=bool(args.floating)):
-                return 0
-            print("[native] pywebview not installed; falling back to default browser HUD.")
-        if not args.no_browser:
-            platform_compat.open_hud_url(url)
+        if not args.no_browser and show(server.open_url()):
+            return 0
         while True:
             time.sleep(1)
     except KeyboardInterrupt:

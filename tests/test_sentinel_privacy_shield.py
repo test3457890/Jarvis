@@ -449,12 +449,12 @@ def test_remote_devices_replay_protection_and_anti_self_unlock(isolated_app, tmp
     try:
         # Remote ops disabled by default
         with pytest.raises(PermissionError):
-            shield.start_remote_device_pairing(cfg)
+            shield.start_remote_device_pairing(cfg, owner_passphrase=owner[0])
 
         # Enable only after review + explicit opt-in
         cfg["sentinel_remote_enabled"] = True
         cfg["sentinel_remote_reviewed"] = True
-        pair = shield.start_remote_device_pairing(cfg)
+        pair = shield.start_remote_device_pairing(cfg, owner_passphrase=owner[0])
 
         # Disallowed action rejected at pairing time
         with pytest.raises(PermissionError):
@@ -466,7 +466,7 @@ def test_remote_devices_replay_protection_and_anti_self_unlock(isolated_app, tmp
             )
 
         # Pair approved owner device
-        pair = shield.start_remote_device_pairing(cfg)
+        pair = shield.start_remote_device_pairing(cfg, owner_passphrase=owner[0])
         dev = shield.complete_remote_device_pairing(
             cfg,
             code=pair["pairing_code"],
@@ -782,7 +782,7 @@ def test_independent_verification_and_revoked_hud_session(isolated_app):
         assert live_lb["evidence"]["live_probes"]["unauth_state_rejected"] is True
 
         # Fetch HUD session key and query /api/sentinel-shield
-        html = urllib.request.urlopen(base + "/", timeout=5).read().decode()
+        html = urllib.request.urlopen(server.open_url(), timeout=5).read().decode()
         key = html.split('const KEY = "')[1].split('"')[0]
         headers = {"Content-Type": "application/json", "X-Jarvis-Key": key, "Origin": base}
 

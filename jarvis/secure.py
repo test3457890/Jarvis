@@ -153,12 +153,18 @@ def get_secret(name: str, default: str = "") -> str:
 
 
 def set_secret(name: str, value: str) -> None:
+    set_secrets({name: value})
+
+
+def set_secrets(values: dict[str, str]) -> None:
+    """Save several credentials in one step. An empty value removes that credential."""
     with _secrets_lock():
         data = _load()
-        if value:
-            data[name] = value
-        else:
-            data.pop(name, None)
+        for name, value in values.items():
+            if value:
+                data[name] = value
+            else:
+                data.pop(name, None)
         _save(data)
 
 

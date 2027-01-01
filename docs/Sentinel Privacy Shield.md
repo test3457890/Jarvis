@@ -65,7 +65,7 @@ Every breach finding records: `source`, `source_verified`, `breach_date`, `affec
 
 - **Disabled by Default**: Requires BOTH `sentinel_remote_enabled = True` AND `sentinel_remote_reviewed = True`.
 - **Authenticated, Encrypted, Replay-Protected Channel**:
-  - 120-second single-use pairing code with sliding-window rate limiting.
+  - Owner passphrase, then a 120-second single-use pairing code with sliding-window rate limiting.
   - Per-device SHA-256 hashed bearer token, 256-bit AES-GCM/HMAC channel key, explicit expiration, and instant server-side revocation (`revoke_remote_device()`).
   - Every remote command requires a valid HMAC-SHA256 signature, fresh timestamp (<= 120s skew), and unique single-use nonce persisted in `remote_nonces` (replays are rejected and audited).
 - **Strict Defensive Allowlist Only**:
@@ -107,7 +107,7 @@ Set this up before you need it. In a terminal on the JARVIS computer:
 
 To end an incident:
 
-1. Open **Sentinel** in the HUD. After the kill switch, reload the page first, because every open page is signed out.
+1. Open Jarvis again from its shortcut, or run `python -m jarvis open`. The kill switch signs out every open page, and a reload does not sign in again. Then open **Sentinel**.
 2. Under **Owner Recovery**, enter a reason and the owner passphrase, then select **Check passphrase**.
 3. Read the exact change, then select **Confirm this change**. The approval works once, for that change only, and for 5 minutes.
 4. Repeat for the second step, from recovery review to normal.
@@ -121,6 +121,7 @@ After 5 wrong passphrases JARVIS waits 1 minute, then longer after each further 
 | `python -m jarvis owner-change` | Change the passphrase |
 | `python -m jarvis owner-reset` | Set a new passphrase with the recovery key |
 | `python -m jarvis sentinel-shield evidence` | List saved evidence. Add a file name to open it |
+| `python -m jarvis open` | Open a signed-in page of the Jarvis that is already running |
 | `python -m jarvis secrets-recover` | Restore saved credentials that cannot be read |
 - **Non-Retaliation**: Sentinel never retaliates, hacks external systems, or interferes with third-party infrastructure.
 - **Authoritative Recovery Playbooks**: Built-in checklists for SSN exposure, email compromise, password leaks, phone exposure, identity impersonation, suspicious credit activity, GitHub credential exposure, and device compromise grounded in:

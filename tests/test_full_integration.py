@@ -287,7 +287,7 @@ def test_new_http_api_routes_require_auth_and_work(isolated_app):
     server = webui.serve(app, port)
     base = f"http://127.0.0.1:{port}"
     try:
-        html = urllib.request.urlopen(base + "/", timeout=5).read().decode()
+        html = urllib.request.urlopen(server.open_url(), timeout=5).read().decode()
         key = html.split('const KEY = "')[1].split('"')[0]
         headers = {"Content-Type": "application/json", "X-Jarvis-Key": key}
 

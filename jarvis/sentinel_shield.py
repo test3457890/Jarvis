@@ -1455,14 +1455,15 @@ class SentinelShield:
     def remote_is_enabled(self, cfg: dict[str, Any]) -> bool:
         return bool(cfg.get("sentinel_remote_enabled", False)) and bool(cfg.get("sentinel_remote_reviewed", False))
 
-    def start_remote_device_pairing(self, cfg: dict[str, Any]) -> dict[str, Any]:
-        """Generate a short-lived single-use pairing code (remote ops disabled until reviewed & enabled)."""
+    def start_remote_device_pairing(self, cfg: dict[str, Any], *, owner_passphrase: str) -> dict[str, Any]:
+        """Generate a short-lived single-use pairing code. Needs the owner. Remote ops stay disabled until reviewed and enabled."""
         if not self.remote_is_enabled(cfg):
             raise PermissionError(
                 "Remote security operations are disabled by default until independently reviewed and explicitly enabled."
             )
         if cfg.get("lockdown"):
             raise PermissionError("Cannot pair new remote devices while Lockdown is active.")
+        owner_auth.require_owner(owner_passphrase, "remote_pairing")
         code = f"{secrets.randbelow(900000) + 100000}"
         expires = time.time() + 120
         with self._lock:

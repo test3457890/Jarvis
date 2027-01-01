@@ -323,7 +323,7 @@ def test_recovery_over_http(app, owner):
     server, base = webui.serve(app, port), f"http://127.0.0.1:{port}"
 
     def sign_in():
-        page = urllib.request.urlopen(base + "/", timeout=5).read().decode()
+        page = urllib.request.urlopen(server.open_url(), timeout=5).read().decode()
         return page.split('const KEY = "')[1].split('"')[0]
 
     try:

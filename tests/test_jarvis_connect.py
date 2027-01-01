@@ -575,7 +575,7 @@ def test_notifications_http_api_and_security_controls_intact(isolated_app):
             urllib.request.urlopen(base + "/api/notifications", timeout=5)
         assert exc.value.code == 403
 
-        html = urllib.request.urlopen(base + "/", timeout=5).read().decode()
+        html = urllib.request.urlopen(server.open_url(), timeout=5).read().decode()
         key = html.split('const KEY = "')[1].split('"')[0]
         headers = {"Content-Type": "application/json", "X-Jarvis-Key": key, "Origin": base}
 

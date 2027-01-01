@@ -343,6 +343,7 @@
 </head>
 <body data-state="idle" data-theme="__JARVIS_THEME__" data-mode="__JARVIS_MODE__" data-view="__JARVIS_VIEW__">
 <a class="skip-link" href="#q">Skip to message</a>
+<p id="signed-out" role="alert" style="position:fixed;top:0;left:0;right:0;z-index:9999;margin:0;padding:12px 16px;text-align:center;background:#fff;color:#111;border-bottom:3px solid #b00020" hidden></p>
 <div class="grid"></div>
 <div id="boot"><pre id="bootlog"></pre></div>
 <section id="ambient-view" aria-label="Ambient assistant view">
@@ -1130,12 +1131,18 @@
   </form>
 </dialog>
 <script>
-const KEY = "__JARVIS_KEY__";
+const KEY = "__JARVIS_KEY__" || sessionStorage.getItem('jarvis-key') || '';
+sessionStorage.setItem('jarvis-key', KEY);  // Kept for this tab only, so a reload stays signed in.
+if (location.pathname !== '/') history.replaceState(null, '', '/');
 const H = {'Content-Type':'application/json', 'X-Jarvis-Key':KEY};
 const $ = id => document.getElementById(id);
 const api = (path, body) => fetch(path, body === undefined ? {headers:H} : {method:'POST', headers:H, body:JSON.stringify(body)}).then(async r => {
   const data = await r.json();
-  if (r.status === 403 && data.error === 'forbidden') data.error = 'This page was signed out. Reload it to continue.';
+  if (data.error === 'forbidden') {
+    data.error = 'This page is not signed in. Open Jarvis again from its shortcut, or run "python -m jarvis open" in a terminal.';
+    $('signed-out').textContent = data.error;
+    $('signed-out').hidden = false;
+  }
   return data;
 });
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
@@ -2525,7 +2532,7 @@ $('sentinel-kill-switch').onclick = async () => {
   try {
     const r = await api('/api/sentinel-shield', { action: 'kill_switch', reason: 'Owner activated HUD Security Kill Switch' });
     if (r.error) throw new Error(r.error);
-    $('sentinel-status').textContent = `Security Kill Switch active: state=${r.state}. Every open page was signed out. Reload this page, then use Owner Recovery here.`;
+    $('sentinel-status').textContent = `Security Kill Switch active: state=${r.state}. Every open page was signed out. Open Jarvis again, then use Owner Recovery here.`;
   } catch (error) {
     $('sentinel-status').textContent = error.message || 'Could not activate Security Kill Switch.';
   }

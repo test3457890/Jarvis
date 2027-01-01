@@ -115,7 +115,7 @@ def _probe_live_hud_enforcement(port: int) -> dict[str, Any]:
         st_orig, _ = _req("/api/health", {"Host": f"127.0.0.1:{port}", "Origin": "https://evil.invalid"})
         results["bad_origin_rejected"] = st_orig == 403
         st_unauth, _ = _req("/api/state", {"Host": f"127.0.0.1:{port}"})
-        results["unauth_state_rejected"] = st_unauth == 403
+        results["unauth_state_rejected"] = st_unauth in (403, 429)
     except Exception as exc:
         results["probe_error"] = type(exc).__name__
     return results

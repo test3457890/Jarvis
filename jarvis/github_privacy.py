@@ -42,7 +42,7 @@ _CONTENT_PATTERNS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
 )
 
 _PRIVATE_CONFIG_NAMES = frozenset({
-    ".env", "secrets.bin", "secrets.backup.bin", "owner.db", "config.json", "id_rsa", "id_ed25519", "id_ecdsa",
+    ".env", "secrets.bin", "secrets.backup.bin", "owner.db", "hud-opener.json", "config.json", "id_rsa", "id_ed25519", "id_ecdsa",
     "credentials.json", "service-account.json", ".npmrc", ".pypirc", ".netrc",
 })
 _PRIVATE_CONFIG_EXTS = frozenset({".pem", ".key", ".p12", ".pfx", ".jks", ".kdbx", ".vault"})
@@ -57,6 +57,7 @@ RECOMMENDED_GITIGNORE_ENTRIES: tuple[str, ...] = (
     ".env.*",
     "secrets.bin",
     "secrets*.bin",
+    "hud-opener.json",
     "owner_auth/",
     "config.json",
     "actions.log",

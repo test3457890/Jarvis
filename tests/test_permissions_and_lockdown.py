@@ -77,10 +77,10 @@ def test_hud_auth_and_lockdown_toggle(isolated_app):
     port = _free_port()
     server = webui.serve(app, port)
     try:
-        # Grab session key from "/"
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as r:
+        # Grab the session key from a signed-in page
+        with urllib.request.urlopen(server.open_url(), timeout=5) as r:
             html = r.read().decode()
-        key = html.split("const KEY = ")[1].split(";")[0].strip("\"'")
+        key = html.split('const KEY = "')[1].split('"')[0]
 
         # Missing key -> 403
         try:

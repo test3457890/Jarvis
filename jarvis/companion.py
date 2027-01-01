@@ -16,7 +16,7 @@ import secrets
 import threading
 import time
 
-from . import secure, skills
+from . import owner_auth, secure, skills
 
 PAIR_TTL_SECONDS = 120
 DEFAULT_TOKEN_TTL_SECONDS = 30 * 86400
@@ -61,11 +61,12 @@ def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def create_pairing_code(cfg: dict) -> dict:
-    """Generate a single-use 6-digit pairing code valid for 120 seconds (opt-in only)."""
+def create_pairing_code(cfg: dict, *, owner_passphrase: str) -> dict:
+    """Generate a single-use 6-digit pairing code valid for 120 seconds (opt-in only). Needs the owner."""
     global _PENDING_CODE
     if not is_enabled(cfg):
         raise PermissionError("Mobile companion pairing is disabled by default (or blocked by Lockdown).")
+    owner_auth.require_owner(owner_passphrase, "companion_pairing")
     code = f"{secrets.randbelow(900000) + 100000}"
     expires = time.time() + PAIR_TTL_SECONDS
     with _PAIR_LOCK:

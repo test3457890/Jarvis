@@ -112,7 +112,7 @@ def build(home):
     return app, cfg, code, files
 
 
-def audit(app, cfg, code, files, url):
+def audit(app, cfg, code, files, open_url):
     with sync_playwright() as playwright:
         # Chrome's screen-share picker is auto-answered here, which a real user does by hand.
         browser = playwright.chromium.launch(
@@ -130,7 +130,7 @@ def audit(app, cfg, code, files, url):
             dialog.accept() if answers["accept"] else dialog.dismiss()
 
         page.on("dialog", on_dialog)
-        page.goto(url)
+        page.goto(open_url())
         page.wait_for_function("typeof es !== 'undefined' && es.readyState === EventSource.OPEN")
 
         # ---------------------------------------------------------------- setup wizard
@@ -1038,8 +1038,11 @@ def audit(app, cfg, code, files, url):
             expect(page.locator("#recovery-status")).to_contain_text("No incident is active")
             expect(page.locator("#recovery-form")).to_be_hidden()
             page.locator("#sentinel-kill-switch").click()
-            expect(page.locator("#sentinel-status")).to_contain_text("Reload this page")
-            page.reload()
+            expect(page.locator("#sentinel-status")).to_contain_text("Open Jarvis again")
+            page.reload()  # A reload must not sign the page in again.
+            expect(page.locator("#signed-out")).to_contain_text("not signed in")
+            page.goto(open_url())
+            expect(page.locator("#signed-out")).to_be_hidden()
             page.wait_for_function("es.readyState === EventSource.OPEN")
             expect(page.locator("#t-lock")).to_have_text("Lockdown ON")
             page.locator("#t-lock").click()
@@ -1250,7 +1253,7 @@ def main():
                     port = probe.getsockname()[1]
                 server = webui.serve(app, port)
                 try:
-                    audit(app, cfg, code, files, f"http://127.0.0.1:{port}")
+                    audit(app, cfg, code, files, server.open_url)
                 except Exception:
                     traceback.print_exc()
                     RESULTS.append(("Audit run", "complete", "no page errors", "FAIL", "see log"))

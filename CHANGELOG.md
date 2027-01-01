@@ -2,6 +2,8 @@
 
 ## 2.0.0-rc2 (Development prerelease)
 
+- Unreleased (2027-01-01): the HUD address alone no longer signs a page in. Jarvis opens a signed-in page itself, and starting it again or running `python -m jarvis open` shows the one that is already running. After all pages are signed out, a reload stays signed out and open event streams end. Pairing a phone or remote device now needs the owner passphrase. `python -m jarvis connect-credentials` saves the login for an outside notification service; every service stays off until turned on.
+
 - Unreleased (2027-01-01): computer status and the briefing now work on systems without a C: drive. The screen check for the briefing waits for the real briefing and fails when it fails.
 
 - Unreleased (2027-01-01): the staged-change privacy scan now blocks the commit when git cannot list or read the staged changes, handles accented file names, and always lists staged findings first. A monitoring check with no data source connected is reported as not checked, never as clean. A removal request can no longer be marked approved without the owner approval step.

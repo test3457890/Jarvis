@@ -7,6 +7,8 @@ Jarvis is built around a fail-closed, local-first security posture. Every capabi
 1. **Loopback-Only Local Service (`jarvis/webui.py`)**
    - Binds exclusively to `127.0.0.1:<port>` (never `0.0.0.0`).
    - Enforces exact `Host` allowlist (`127.0.0.1:<port>`, `localhost:<port>`) to prevent DNS rebinding.
+   - Gives a session key only to a page opened with a one-time ticket that lasts 60 seconds. The plain address, a reload after sign-out, and the Command Center address give no key. Another start of Jarvis, or `python -m jarvis open`, gets a ticket with a key file that only your account can read. Signing out also ends open event streams.
+   - Answers `429` after 30 wrong keys in a minute. A valid key still works, so this cannot lock you out. The protection against guessing is the length of the key.
    - Enforces `Origin` header validation and a per-session random `X-Jarvis-Key` secret (`secrets.compare_digest`) on all API calls and SSE streams.
    - Enforces `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, bounded `Content-Length`, request body timeouts, and rejects `Transfer-Encoding` smuggling.
 
