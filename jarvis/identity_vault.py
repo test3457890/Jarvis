@@ -595,8 +595,7 @@ class IdentityVault:
                 "last_backup_at": None,
             }
             self._write_records_locked(dek, vault_id, [])
-            self._manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
-            _chmod_owner_only(self._manifest_path)
+            self._write_manifest(manifest)
 
             self._dek = bytearray(dek)
             self._last_activity = time.monotonic()
@@ -678,8 +677,7 @@ class IdentityVault:
             manifest["wrapped_dek_pw"] = _aead_encrypt(new_pw_kek, dek, aad + b":pw")
             manifest["os_backend"] = backend.name
             manifest["recovered_at"] = _now_iso()
-            self._manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
-            _chmod_owner_only(self._manifest_path)
+            self._write_manifest(manifest)
 
             self._dek = bytearray(dek)
             self._last_activity = time.monotonic()
@@ -695,6 +693,13 @@ class IdentityVault:
         if not isinstance(data, list):
             raise VaultError("Vault records payload is corrupted.")
         return data
+
+    def _write_manifest(self, manifest: dict[str, Any]) -> None:
+        """Replace the manifest in one step. It holds both wrapped keys, so a partial write would lose the vault."""
+        tmp = self._manifest_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
+        _chmod_owner_only(tmp)
+        tmp.replace(self._manifest_path)
 
     def _write_records_locked(self, dek: bytes, vault_id: str, records: list[dict[str, Any]]) -> None:
         aad = f"jarvis-identity-vault-records:{VAULT_VERSION}:{vault_id}".encode("utf-8")
@@ -751,8 +756,7 @@ class IdentityVault:
             records.append(entry)
             self._write_records_locked(dek, vault_id, records)
             manifest["record_count"] = len(records)
-            self._manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
-            _chmod_owner_only(self._manifest_path)
+            self._write_manifest(manifest)
 
         secure.audit("sentinel_vault_record_added", {"category": cat, "id": rec_id})
         return {
@@ -797,8 +801,7 @@ class IdentityVault:
                 return False
             self._write_records_locked(dek, vault_id, kept)
             manifest["record_count"] = len(kept)
-            self._manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
-            _chmod_owner_only(self._manifest_path)
+            self._write_manifest(manifest)
         secure.audit("sentinel_vault_record_deleted", {"id": record_id})
         return True
 
@@ -847,8 +850,7 @@ class IdentityVault:
             _chmod_owner_only(target)
             digest = hashlib.sha256(raw_bytes).hexdigest()
             manifest["last_backup_at"] = _now_iso()
-            self._manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
-            _chmod_owner_only(self._manifest_path)
+            self._write_manifest(manifest)
 
         secure.audit("sentinel_vault_backup_created", {"sha256_prefix": digest[:16], "records": len(records)})
         return {"ok": True, "path": str(target), "sha256": digest, "record_count": len(records)}
@@ -886,8 +888,7 @@ class IdentityVault:
             manifest = json.loads(self._manifest_path.read_text(encoding="utf-8"))
             self._write_records_locked(dek, manifest["vault_id"], records)
             manifest["record_count"] = len(records)
-            self._manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
-            _chmod_owner_only(self._manifest_path)
+            self._write_manifest(manifest)
 
         secure.audit("sentinel_vault_backup_restored", {"records": len(records)})
         return {"ok": True, "record_count": len(records)}

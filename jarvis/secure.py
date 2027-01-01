@@ -143,6 +143,8 @@ _ACTIVITY_NAMES = {
     'connect_recipient_verified': 'Notification recipient verified',
     'connect_recipient_verify_failed': 'Notification recipient verification failed',
     'connect_recipient_revoked': 'Notification recipient revoked',
+    'connect_live_test_confirmed': 'Notification live test confirmed',
+    'connect_live_test_code_failed': 'Wrong notification live test code entered',
     'connect_notification_sent': 'Remote notification sent',
     'connect_notification_failed': 'Remote notification failed',
     'connect_budget_blocked': 'Notification blocked by spending limit',

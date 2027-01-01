@@ -17,33 +17,40 @@ Architecture & Security Invariants:
   private financial balances, medical records, confidential org info, and unredacted
   security logs from leaving the PC, substituting short review-in-JARVIS notices.
 - Default paid messaging budgets are $0.00 USD; never auto-purchases credits or
-  activates subscriptions; enforces hard pre-send budget & failure circuit breakers.
+  activates subscriptions; reserves budget atomically before every paid send.
+- Ordinary external notifications need a live test that the owner confirmed with the
+  code sent to that destination. Changing the recipient or provider settings voids it.
+- A send whose outcome is unknown is never repeated and stays charged to the budget.
 - Respects Offline Mode, Lockdown, `net.py` allowlist, quiet hours, deduplication,
   and rate limits while preserving the loopback-only JARVIS HUD.
 """
 from __future__ import annotations
 
 import base64
+import contextlib
 import datetime as dt
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import re
 import secrets
 import shutil
 import smtplib
+import socket
 import sqlite3
 import ssl
 import subprocess
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
 from email.message import EmailMessage
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from . import config, net, secure
 
@@ -180,14 +187,32 @@ PROVIDER_CATALOG: dict[str, dict[str, Any]] = {
 
 _SENSITIVE_EXTERNAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("ssn", re.compile(r"\b\d{3}-\d{2}-\d{4}\b|(?i:\b(?:ssn|social\s+security)\s*[:=#]?\s*\d{3}[-\s]?\d{2}[-\s]?\d{4}\b)")),
-    ("password_or_secret", re.compile(r"(?i)\b(?:password|passwd|passphrase|pwd|client_secret|smtp_password)\s*[:=]\s*\S+")),
-    ("api_key_or_token", re.compile(r"\b(?:sk-[A-Za-z0-9_\-]{12,}|AIza[A-Za-z0-9_\-]{16,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|nvapi-[A-Za-z0-9_\-]{12,}|gsk_[A-Za-z0-9_\-]{12,})\b|(?i:\bBearer\s+[A-Za-z0-9._\-]{12,})|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
+    ("password_or_secret", re.compile(r"(?i)\b(?:password|passwd|passphrase|pwd|client_secret|smtp_password)(?:\s*[:=]\s*|\s+is\s+)\S+")),
+    ("api_key_or_token", re.compile(r"\b(?:sk-[A-Za-z0-9_\-]{12,}|AIza[A-Za-z0-9_\-]{16,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|nvapi-[A-Za-z0-9_\-]{12,}|gsk_[A-Za-z0-9_\-]{12,}|xox[abeoprs]-[A-Za-z0-9\-]{10,}|eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{4,}|\d{6,12}:[A-Za-z0-9_\-]{30,})\b|(?i:\bBearer\s+[A-Za-z0-9._\-]{12,})|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
     ("bank_or_card", re.compile(r"(?i:\b(?:routing\s*(?:number|#|no)?|bank\s*account|checking\s*account|savings\s*account|iban)\s*[:=#]?\s*[A-Za-z0-9\-]{6,34}\b)|\b(?:4\d{3}|5[1-5]\d{2}|3[47]\d{2}|6(?:011|5\d{2}))(?:[ -]?\d{4}){2,3}\b")),
-    ("financial_balance", re.compile(r"(?i)\b(?:account\s*balance|bank\s*balance|net\s*worth|cash\s*balance|portfolio\s*value|checking\s*balance|savings\s*balance)\s*[:=]?\s*\$?\s*[0-9][0-9,]*(?:\.\d{2})?")),
+    ("financial_balance", re.compile(r"(?i)\b(?:account\s*balance|bank\s*balance|net\s*worth|cash\s*balance|portfolio\s*value|checking\s*balance|savings\s*balance)\s*(?:[:=]|(?:is|was|of|now|is\s+now)\b)?\s*\$?\s*[0-9][0-9,]*(?:\.\d{2})?")),
     ("medical_record", re.compile(r"(?i)\b(?:medical\s*record|patient\s*id|mrn\s*[:=#]|diagnosis\s*[:=]|prescription\s*[:=]|blood\s*test\s*result|hipaa\s*phi|lab\s*result\s*[:=])\b")),
     ("confidential_org", re.compile(r"(?i)\b(?:confidential|internal\s+use\s+only|strictly\s+private|trade\s+secret|proprietary\s+internal|cap\s+personnel\s+record|student\s+id\s*[:=#]?\s*\d{4,})\b")),
     ("unredacted_security_log", re.compile(r'(?i)(?:"action"\s*:\s*"[^"]+"|"detail"\s*:\s*\{|traceback\s*\(most\s+recent\s+call\s+last\)|/etc/shadow|actions\.log\s*dump)')),
 )
+
+# Digit runs that could be a card number. A Luhn check decides, so Amex and unusual grouping are caught too.
+_CARD_RUN_RE = re.compile(r"(?<!\d)\d(?:[ -]?\d){12,18}(?!\d)")
+# Categories removed even from text that stays on this computer.
+_LOCAL_REDACT_LABELS = frozenset({"ssn", "password_or_secret", "api_key_or_token", "bank_or_card"})
+_MAX_SCAN_CHARS = 20_000
+
+LIVE_TEST_CODE_TTL_SECONDS = 1800
+LIVE_TEST_MAX_CODE_ATTEMPTS = 5
+# A send still marked queued after this long belongs to a process that stopped before it finished.
+STALE_SEND_SECONDS = 600
+
+# Country code +1 numbers outside the US and Canada. Messages to them cost more than the built-in estimates.
+_PLUS_ONE_OTHER_AREAS = frozenset(
+    "242 246 264 268 284 340 345 441 473 649 658 664 670 671 684 721 758 767 784 787 809 829 849 868 869 876 939".split()
+)
+# Characters that take one septet in GSM-7. Anything else can turn one SMS into several paid segments.
+_GSM_SINGLE = frozenset(" \n!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz")
 
 _PHONE_E164_RE = re.compile(r"^\+[1-9]\d{6,14}$")
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -203,12 +228,37 @@ class SpendingLimitExceededError(PermissionError):
     """Raised when sending a paid notification would exceed the owner's configured budget."""
 
 
+class LiveTestRequiredError(PermissionError):
+    """Raised when a recipient has no confirmed live test for its current settings."""
+
+
+class NotSentError(NotificationError):
+    """The provider did not take the message, so nothing was sent or charged."""
+
+    def __init__(self, message: str, *, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+
+
+class DeliveryUnknownError(NotificationError):
+    """The message may have been sent. It must not be sent again or refunded."""
+
+
 class InboundCommandBlockedError(PermissionError):
     """Raised whenever an inbound message attempts to trigger commands or authorizations."""
 
 
 def _now_iso() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _money(value: Any) -> float:
+    """Read a configured amount. Anything missing, negative, infinite, or malformed counts as zero."""
+    try:
+        amount = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return amount if 0.0 < amount < 10_000.0 else 0.0
 
 
 def _month_key(ts: float | None = None) -> str:
@@ -233,46 +283,97 @@ def mask_destination(provider: str, destination: str) -> str:
     return f"{raw[:3]}***{raw[-3:]}"
 
 
+def _clean_text(text: str) -> str:
+    """Normalize look-alike characters and drop invisible ones that could hide a secret from the filters."""
+    norm = unicodedata.normalize("NFKC", str(text or "")[:_MAX_SCAN_CHARS])
+    return "".join(
+        c for c in norm if c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co")
+    ).strip()
+
+
+def _luhn_ok(digits: str) -> bool:
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        d = int(ch)
+        if i % 2:
+            d = d * 2 - 9 if d > 4 else d * 2
+        total += d
+    return total % 10 == 0
+
+
+def _is_card_run(run: str) -> bool:
+    digits = re.sub(r"\D", "", run)
+    return 13 <= len(digits) <= 19 and len(set(digits)) > 1 and _luhn_ok(digits)
+
+
+def _sensitive_labels(text: str) -> list[str]:
+    labels = [label for label, pattern in _SENSITIVE_EXTERNAL_PATTERNS if pattern.search(text)]
+    if "bank_or_card" not in labels and any(_is_card_run(m.group()) for m in _CARD_RUN_RE.finditer(text)):
+        labels.append("bank_or_card")
+    return labels
+
+
+def sanitize_local_notification(title: str, body: str) -> dict[str, Any]:
+    """Remove credentials, SSNs, and card or bank numbers from text that is shown and stored locally.
+
+    Balances and other private details stay readable, because local JARVIS is where the owner reviews them.
+    """
+    def scrub(text: str) -> str:
+        out = secure.redact(_clean_text(text))
+        for label, pattern in _SENSITIVE_EXTERNAL_PATTERNS:
+            if label in _LOCAL_REDACT_LABELS:
+                out = pattern.sub("[REDACTED]", out)
+        return _CARD_RUN_RE.sub(lambda m: "[REDACTED]" if _is_card_run(m.group()) else m.group(), out)
+
+    safe_title, safe_body = scrub(title), scrub(body)
+    redacted = "[REDACTED]" in safe_title or "[REDACTED]" in safe_body
+    return {"title": safe_title[:120], "body": safe_body[:300], "redacted": redacted, "redacted_categories": []}
+
+
 def sanitize_external_notification(assistant: str, title: str, body: str) -> dict[str, Any]:
     """Ensure NO sensitive PII, credentials, balances, medical records, org secrets, or raw logs leave the PC.
 
-    If sensitive content is detected, replaces the outbound body with a short, privacy-safe
-    directive instructing the owner to review details locally in JARVIS.
+    The whole text is checked before it is shortened. If sensitive content is detected, replaces the
+    outbound title and body with a short, privacy-safe directive to review details locally in JARVIS.
     """
-    raw_title = str(title or "").strip()[:120]
-    raw_body = str(body or "").strip()[:1000]
-    combined = f"{raw_title}\n{raw_body}"
-    triggered: list[str] = []
-    for label, pattern in _SENSITIVE_EXTERNAL_PATTERNS:
-        if pattern.search(combined):
-            triggered.append(label)
+    full_title, full_body = _clean_text(title), _clean_text(body)
+    triggered = _sensitive_labels(f"{full_title}\n{full_body}")
 
     # Also scrub via secure.redact as defense-in-depth
-    safe_title = secure.redact(raw_title)
-    safe_body = secure.redact(raw_body)
+    safe_title = secure.redact(full_title)
+    safe_body = secure.redact(full_body)
 
     if triggered or "[REDACTED]" in safe_title or "[REDACTED]" in safe_body:
         asst_label = str(assistant or "JARVIS").upper()
-        safe_title = f"{asst_label} alert requires local review"
-        safe_body = (
-            f"Sensitive details were withheld for privacy. Open JARVIS locally on your computer "
-            f"to review this {assistant} notification."
-        )
         return {
-            "title": safe_title,
-            "body": safe_body,
+            "title": f"{asst_label} alert requires local review",
+            "body": (
+                f"Sensitive details were withheld for privacy. Open JARVIS locally on your computer "
+                f"to review this {assistant} notification."
+            ),
             "redacted": True,
             "redacted_categories": triggered or ["secret_pattern"],
         }
 
-    # Keep external notifications concise & ASCII-friendly (also avoids UCS-2 SMS segment inflation)
-    compact_body = " ".join(safe_body.split())[:240]
     return {
         "title": " ".join(safe_title.split())[:90],
-        "body": compact_body,
+        "body": " ".join(safe_body.split())[:240],
         "redacted": False,
         "redacted_categories": [],
     }
+
+
+def single_segment_sms(text: str) -> str:
+    """Shorten text to one SMS segment, so one message is never billed as several."""
+    if all(c in _GSM_SINGLE for c in text):
+        return text[:155]
+    out, units = [], 0
+    for c in text:
+        units += 2 if ord(c) > 0xFFFF else 1
+        if units > 70:
+            break
+        out.append(c)
+    return "".join(out)
 
 
 def validate_private_destination(provider: str, destination: str, *, metadata: dict[str, Any] | None = None) -> str:
@@ -338,6 +439,35 @@ def _safe_error_text(exc: Exception, secret_values: list[str] | None = None) -> 
     return msg[:220]
 
 
+def _http_failure(exc: Exception, secret_values: list[str]) -> NotificationError:
+    """Decide whether a failed HTTP request was certainly not sent, or may have been."""
+    text = _safe_error_text(exc, secret_values)
+    if isinstance(exc, urllib.error.HTTPError):
+        # 4xx means the provider refused it. 408 and every 5xx can arrive after the message was taken.
+        if 400 <= exc.code < 500 and exc.code != 408:
+            return NotSentError(text)
+        return DeliveryUnknownError(text)
+    if isinstance(exc, (PermissionError, UnicodeEncodeError, http.client.InvalidURL)):
+        return NotSentError(text)
+    if isinstance(exc, urllib.error.URLError):
+        reason = exc.reason
+        if isinstance(reason, (socket.gaierror, ConnectionRefusedError)):
+            return NotSentError(text, retryable=True)
+        if isinstance(reason, ssl.SSLCertVerificationError):
+            return NotSentError(text)
+    return DeliveryUnknownError(text)
+
+
+def _smtp_failure(exc: Exception, secret_values: list[str], *, submitted: bool) -> NotificationError:
+    text = _safe_error_text(exc, secret_values)
+    refused = (smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused, smtplib.SMTPDataError,
+               smtplib.SMTPAuthenticationError, smtplib.SMTPNotSupportedError)
+    if not submitted or isinstance(exc, refused):
+        retryable = not submitted and isinstance(exc, (socket.gaierror, ConnectionRefusedError))
+        return NotSentError(text, retryable=retryable)
+    return DeliveryUnknownError(text)
+
+
 # ---------------------------------------------------------------------------
 # Centralized Notification Gateway
 # ---------------------------------------------------------------------------
@@ -372,8 +502,12 @@ class NotificationGateway:
         self._smtp_sender = smtp_sender
         self._local_sink = local_sink
         self._lock = threading.RLock()
-        self._rate_limiter = secure.RateLimiter()
         self._db = sqlite3.connect(self.db_path, check_same_thread=False)
+        if os.name != "nt":
+            try:
+                os.chmod(self.db_path, 0o600)
+            except OSError:
+                pass
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=NORMAL")
         self._init_schema()
@@ -439,6 +573,25 @@ class NotificationGateway:
                 );
                 """
             )
+            have = {row[1] for row in self._db.execute("PRAGMA table_info(verified_recipients)")}
+            for column in (
+                "approval_salt TEXT NOT NULL DEFAULT ''",
+                "approval_fingerprint TEXT NOT NULL DEFAULT ''",
+                "test_code_hash TEXT NOT NULL DEFAULT ''",
+                "test_code_expires REAL NOT NULL DEFAULT 0",
+                "test_code_attempts INTEGER NOT NULL DEFAULT 0",
+                "test_salt TEXT NOT NULL DEFAULT ''",
+                "test_fingerprint TEXT NOT NULL DEFAULT ''",
+            ):
+                if column.split()[0] not in have:
+                    self._db.execute(f"ALTER TABLE verified_recipients ADD COLUMN {column}")
+            # The app stopped during these sends. They may have gone out, so they stay charged.
+            self._db.execute(
+                """UPDATE delivery_history SET status='unverified',
+                          detail='JARVIS stopped before the result was known. It may have been delivered.'
+                   WHERE status='queued' AND ts<?""",
+                (time.time() - STALE_SEND_SECONDS,),
+            )
             for pid in PROVIDER_CATALOG:
                 self._db.execute(
                     "INSERT OR IGNORE INTO provider_health(provider, consecutive_failures, circuit_open_until, live_test_verified) VALUES (?, 0, 0, ?)",
@@ -467,7 +620,9 @@ class NotificationGateway:
             raise ValueError(f"Unknown notification provider '{provider}'.")
         if not owner_approved:
             raise PermissionError("Explicit owner approval is required to add a notification recipient.")
-        clean_label = str(label or "").strip()[:60]
+        clean_label = sanitize_local_notification(label, "")["title"][:60]
+        # Only known, non-secret options are stored.
+        metadata = {k: v for k, v in (metadata or {}).items() if k in ("template_name", "reserved_private_topic", "public_topic")}
         if not clean_label:
             raise ValueError("Recipient label is required.")
         clean_dest = validate_private_destination(provider, destination, metadata=metadata)
@@ -526,32 +681,40 @@ class NotificationGateway:
 
     def revoke_recipient(self, recipient_id: str) -> bool:
         with self._lock:
-            cur = self._db.execute("UPDATE verified_recipients SET revoked=1, verified=0 WHERE id=?", (recipient_id,))
+            cur = self._db.execute("""UPDATE verified_recipients SET revoked=1, verified=0, live_test_succeeded=0,
+                          approval_fingerprint='', test_code_hash='', test_fingerprint='' WHERE id=?""",
+                (recipient_id,),
+            )
             self._db.commit()
         if cur.rowcount:
             secure.audit("connect_recipient_revoked", {"id": recipient_id})
         return cur.rowcount > 0
 
-    def list_recipients(self, *, provider: str | None = None) -> list[dict[str, Any]]:
+    def list_recipients(self, cfg: dict[str, Any], *, provider: str | None = None) -> list[dict[str, Any]]:
+        """List recipients. live_test_succeeded is true only while the tested settings are still in use."""
         with self._lock:
-            if provider:
-                rows = self._db.execute(
-                    """SELECT id, provider, label, masked_destination, owner_approved, verified,
-                              live_test_succeeded, revoked, created_at, verified_at
-                       FROM verified_recipients WHERE provider=? ORDER BY created_at DESC""",
-                    (provider,),
-                ).fetchall()
-            else:
-                rows = self._db.execute(
-                    """SELECT id, provider, label, masked_destination, owner_approved, verified,
-                              live_test_succeeded, revoked, created_at, verified_at
-                       FROM verified_recipients ORDER BY created_at DESC"""
-                ).fetchall()
+            rows = self._db.execute(
+                """SELECT id, provider, label, masked_destination, owner_approved, verified,
+                          live_test_succeeded, revoked, created_at, verified_at,
+                          destination, metadata_json, approval_salt, approval_fingerprint, test_code_hash
+                   FROM verified_recipients WHERE ? IS NULL OR provider=? ORDER BY created_at DESC""",
+                (provider, provider),
+            ).fetchall()
+
+        def approved(r: tuple) -> bool:
+            if r[7] or not r[6]:
+                return False
+            try:
+                settings = self._provider_settings(cfg, r[1], json.loads(r[11] or "{}"))
+            except (PermissionError, ValueError):
+                return False
+            return self._approval_is_current((r[1], r[10], r[11], r[6], r[12], r[13]), settings)
+
         return [
             {
                 "id": r[0], "provider": r[1], "label": r[2], "masked_destination": r[3],
                 "owner_approved": bool(r[4]), "verified": bool(r[5]),
-                "live_test_succeeded": bool(r[6]), "revoked": bool(r[7]),
+                "live_test_succeeded": approved(r), "live_test_waiting": bool(r[14]), "revoked": bool(r[7]),
                 "created_at": r[8], "verified_at": r[9],
             }
             for r in rows
@@ -570,34 +733,182 @@ class NotificationGateway:
             ).fetchone()
         return (float(row[0]), int(row[1])) if row else (0.0, 0)
 
-    def _record_spend(self, provider: str, amount_usd: float, ts: float | None = None) -> None:
-        mkey = _month_key(ts)
+    @contextlib.contextmanager
+    def _transaction(self) -> Iterator[None]:
+        """Hold the database write lock, so a check and the change that depends on it cannot be split.
+
+        The lock also covers a second JARVIS process using the same file.
+        """
         with self._lock:
-            self._db.execute(
-                """INSERT INTO monthly_spend(month_key, provider, spent_usd, message_count)
-                   VALUES (?, ?, ?, 1)
-                   ON CONFLICT(month_key, provider) DO UPDATE
-                   SET spent_usd = spent_usd + excluded.spent_usd,
-                       message_count = message_count + 1""",
-                (mkey, provider, float(amount_usd)),
-            )
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+            except BaseException:
+                self._db.rollback()
+                raise
             self._db.commit()
 
-    def _check_budget(self, cfg: dict[str, Any], provider: str, estimated_cost: float, ts: float | None = None) -> None:
+    def _message_cost(self, cfg: dict[str, Any], provider: str, destination: str) -> float:
+        """Highest known cost of one message. Unknown prices are refused, not guessed."""
         spec = PROVIDER_CATALOG[provider]
-        if not spec["requires_payment"] and estimated_cost <= 0.0:
+        base = float(spec["estimated_cost_usd"])
+        if not spec["requires_payment"]:
+            return base
+        override = _money((cfg.get("connect_cost_per_message_usd") or {}).get(provider))
+        home = destination.startswith("+1") and destination[2:5] not in _PLUS_ONE_OTHER_AREAS
+        if not home and override <= 0.0:
+            raise PermissionError(
+                f"The price of '{provider}' messages to this country is not known. "
+                "Set a cost per message before sending, so the budget can be enforced."
+            )
+        return max(base, override)
+
+    def _reserve_spend(self, cfg: dict[str, Any], provider: str, cost: float, ts: float) -> None:
+        """Charge the budget before sending. Call inside _transaction."""
+        if cost <= 0.0:
             return
-        budgets = cfg.get("connect_monthly_budget_usd") or {}
-        # Paid messaging budgets ALWAYS default strictly to $0.00!
-        limit_usd = max(0.0, float(budgets.get(provider, 0.0)))
+        limit_usd = _money((cfg.get("connect_monthly_budget_usd") or {}).get(provider))
         spent_usd, _ = self._monthly_spend(provider, ts)
-        if spent_usd + estimated_cost > limit_usd + 1e-9:
-            secure.audit("connect_budget_blocked", {"provider": provider, "spent": round(spent_usd, 4), "limit": limit_usd})
+        if spent_usd + cost > limit_usd + 1e-9:
             raise SpendingLimitExceededError(
-                f"Blocked paid notification on '{provider}': estimated cost (${estimated_cost:.4f}) "
+                f"Blocked paid notification on '{provider}': estimated cost (${cost:.4f}) "
                 f"would exceed monthly budget (${limit_usd:.2f}; spent ${spent_usd:.4f}). "
                 "JARVIS never purchases credits or raises budgets automatically."
             )
+        self._db.execute(
+            """INSERT INTO monthly_spend(month_key, provider, spent_usd, message_count)
+               VALUES (?, ?, ?, 1)
+               ON CONFLICT(month_key, provider) DO UPDATE
+               SET spent_usd = spent_usd + excluded.spent_usd,
+                   message_count = message_count + 1""",
+            (_month_key(ts), provider, cost),
+        )
+
+    def _finish_send(self, sent: dict[str, Any], provider: str, status: str, detail: str, attempts: int, cost: float, ts: float) -> dict[str, Any]:
+        """Record the result. The reservation is returned only when the message was certainly not sent."""
+        ok = status in ("accepted", "delivered")
+        kept = cost if status != "failed" else 0.0
+        detail = secure.redact(detail)[:240]
+        with self._transaction():
+            if cost > 0.0 and not kept:
+                self._db.execute(
+                    """UPDATE monthly_spend SET spent_usd = MAX(0.0, spent_usd - ?),
+                              message_count = MAX(0, message_count - 1)
+                       WHERE month_key=? AND provider=?""",
+                    (cost, _month_key(ts), provider),
+                )
+            self._db.execute(
+                "UPDATE delivery_history SET status=?, detail=?, attempts=?, cost_usd=? WHERE id=?",
+                (status, detail, attempts, kept, sent["id"]),
+            )
+            if ok:
+                self._db.execute(
+                    "UPDATE provider_health SET consecutive_failures=0, circuit_open_until=0, last_success_at=? WHERE provider=?",
+                    (_now_iso(), provider),
+                )
+            else:
+                self._db.execute(
+                    """UPDATE provider_health SET consecutive_failures = consecutive_failures + 1,
+                              circuit_open_until = CASE WHEN consecutive_failures + 1 >= 3 THEN ? ELSE 0 END
+                       WHERE provider=?""",
+                    (ts + 1800, provider),
+                )
+        return {**sent, "status": status, "detail": detail, "attempts": attempts, "cost_usd": round(kept, 4)}
+
+    # -----------------------------------------------------------------------
+    # Live Test Approval
+    # -----------------------------------------------------------------------
+
+    def _provider_settings(self, cfg: dict[str, Any], provider: str, metadata: dict[str, Any]) -> dict[str, str]:
+        """Read every setting that decides where a message goes and who sends it."""
+        def need(names: dict[str, str], message: str) -> dict[str, str]:
+            values = {k: str(self._get_secret(v, "") or "").strip() for k, v in names.items()}
+            if not all(values.values()):
+                raise PermissionError(message)
+            return values
+
+        if provider == "whatsapp_cloud":
+            out = need({"token": "whatsapp_cloud_token"}, "WhatsApp Business Cloud API credentials are not configured in encrypted storage.")
+            out["phone_id"] = str(self._get_secret("whatsapp_phone_number_id", "") or cfg.get("connect_whatsapp_phone_number_id") or "").strip()
+            if not out["phone_id"]:
+                raise PermissionError("WhatsApp Business Cloud API credentials are not configured in encrypted storage.")
+            if not re.fullmatch(r"\d{6,24}", out["phone_id"]):
+                raise ValueError("Invalid WhatsApp Business phone_number_id.")
+            out["template"] = str(metadata.get("template_name") or cfg.get("connect_whatsapp_template") or "jarvis_alert").strip()[:64]
+            return out
+        if provider == "ntfy_authenticated":
+            out = need({"token": "ntfy_access_token"}, "Authenticated ntfy access token is missing from encrypted storage.")
+            out["server"] = str(cfg.get("connect_ntfy_server_url") or "").strip()
+            return out
+        if provider == "telegram_bot":
+            return need({"token": "telegram_bot_token"}, "Telegram Bot API token is missing from encrypted storage.")
+        if provider == "approved_email":
+            out = need({"user": "smtp_user", "password": "smtp_password"}, "Approved email SMTP credentials are not configured in encrypted storage.")
+            out["host"] = str(self._get_secret("smtp_host", "") or "smtp.gmail.com").strip()
+            return out
+        if provider == "authorized_sms":
+            out = need({"sid": "twilio_account_sid", "token": "twilio_auth_token", "from": "twilio_from_number"},
+                       "Authorized SMS (Twilio) credentials are not configured in encrypted storage.")
+            if not re.fullmatch(r"AC[0-9a-fA-F]{32}", out["sid"]):
+                raise ValueError("Invalid Twilio Account SID format.")
+            return out
+        raise ValueError(f"Unsupported notification provider '{provider}'.")
+
+    @staticmethod
+    def _approval_fingerprint(salt: str, provider: str, destination: str, metadata: dict[str, Any], settings: dict[str, str]) -> str:
+        """Identify the exact recipient and provider setup. Scrypt keeps stored values from exposing a password."""
+        data = json.dumps([provider, destination, metadata, settings], sort_keys=True).encode("utf-8")
+        return hashlib.scrypt(data, salt=bytes.fromhex(salt), n=2**14, r=8, p=1, dklen=32).hex()
+
+    def _approval_is_current(self, row: tuple, settings: dict[str, str]) -> bool:
+        """row is (provider, destination, metadata_json, live_test_succeeded, approval_salt, approval_fingerprint)."""
+        provider, dest, meta_json, tested, salt, stored = row
+        if not tested or not salt or not stored:
+            return False
+        return hmac.compare_digest(
+            stored, self._approval_fingerprint(salt, provider, dest, json.loads(meta_json or "{}"), settings)
+        )
+
+    def confirm_live_test(self, cfg: dict[str, Any], recipient_id: str, code: str, *, now: float | None = None) -> dict[str, Any]:
+        """Approve a recipient after the owner types the code that arrived at that destination."""
+        if cfg.get("lockdown"):
+            raise PermissionError("Cannot confirm a live test while Lockdown is active.")
+        ts = time.time() if now is None else float(now)
+        error = ""
+        with self._transaction():
+            row = self._db.execute(
+                """SELECT provider, destination, metadata_json, verified, revoked, test_code_hash, test_code_expires,
+                          test_code_attempts, test_salt, test_fingerprint
+                   FROM verified_recipients WHERE id=?""",
+                (recipient_id,),
+            ).fetchone()
+            if not row:
+                raise ValueError("Recipient not found.")
+            prov, dest, meta_json, verified, revoked, code_hash, expires, tries, salt, fingerprint = row
+            if revoked or not verified:
+                raise PermissionError("Recipient is unverified or revoked.")
+            if not code_hash or ts > float(expires) or int(tries) >= LIVE_TEST_MAX_CODE_ATTEMPTS:
+                raise PermissionError("No live test is waiting for a code. Send a new live test.")
+            metadata = json.loads(meta_json or "{}")
+            settings = self._provider_settings(cfg, prov, metadata)
+            if not hmac.compare_digest(fingerprint, self._approval_fingerprint(salt, prov, dest, metadata, settings)):
+                raise PermissionError("Settings changed after the live test was sent. Send a new live test.")
+            given = hashlib.sha256(f"{salt}:{str(code or '').strip()}".encode("utf-8")).hexdigest()
+            if not hmac.compare_digest(code_hash, given):
+                # Saved before raising, so wrong guesses are always counted.
+                self._db.execute("UPDATE verified_recipients SET test_code_attempts=test_code_attempts+1 WHERE id=?", (recipient_id,))
+                error = "That code does not match the live test message."
+            else:
+                self._db.execute(
+                    """UPDATE verified_recipients SET live_test_succeeded=1, approval_salt=test_salt,
+                              approval_fingerprint=test_fingerprint, test_code_hash='', test_fingerprint='' WHERE id=?""",
+                    (recipient_id,),
+                )
+        if error:
+            secure.audit("connect_live_test_code_failed", {"id": recipient_id})
+            raise PermissionError(error)
+        secure.audit("connect_live_test_confirmed", {"id": recipient_id, "provider": prov})
+        return {"id": recipient_id, "provider": prov, "live_test_succeeded": True}
 
     def _in_quiet_hours(self, cfg: dict[str, Any], hour: int | None = None) -> bool:
         if not cfg.get("connect_quiet_hours_enabled", False):
@@ -640,6 +951,7 @@ class NotificationGateway:
         attempts: int,
         cost_usd: float,
         is_test: bool = False,
+        commit: bool = True,
     ) -> dict[str, Any]:
         nid = f"ntf-{secrets.token_hex(5)}"
         ts_iso = dt.datetime.fromtimestamp(ts, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -655,7 +967,8 @@ class NotificationGateway:
                     dedup_hash, int(attempts), float(cost_usd), int(bool(is_test)),
                 ),
             )
-            self._db.commit()
+            if commit:
+                self._db.commit()
         return {
             "id": nid,
             "ts": ts_iso,
@@ -686,28 +999,39 @@ class NotificationGateway:
         if os.name != "nt" and shutil.which("notify-send") and os.environ.get("DISPLAY"):
             try:
                 subprocess.run(
-                    ["notify-send", payload["title"][:80], payload["body"][:200]],
+                    ["notify-send", "--", payload["title"][:80], payload["body"][:200]],
                     timeout=3, capture_output=True, check=False,
                 )
             except OSError:
                 pass
         return "delivered", "Recorded locally for JARVIS desktop HUD."
 
-    def _deliver_whatsapp_cloud(self, cfg: dict[str, Any], dest: str, title: str, body: str, metadata: dict[str, Any]) -> tuple[str, str]:
-        token = self._get_secret("whatsapp_cloud_token", "")
-        phone_id = self._get_secret("whatsapp_phone_number_id", "") or str(cfg.get("connect_whatsapp_phone_number_id") or "")
-        if not token or not phone_id:
-            raise PermissionError("WhatsApp Business Cloud API credentials are not configured in encrypted storage.")
-        if not re.fullmatch(r"\d{6,24}", str(phone_id).strip()):
-            raise ValueError("Invalid WhatsApp Business phone_number_id.")
-        url = f"https://graph.facebook.com/v21.0/{phone_id.strip()}/messages"
-        template_name = str(metadata.get("template_name") or cfg.get("connect_whatsapp_template") or "jarvis_alert").strip()
+    def _post(self, req: urllib.request.Request, cfg: dict[str, Any], purpose: str, secret_values: list[str]) -> bytes:
+        """Make one request. Errors say whether the message was certainly not sent, or may have been."""
+        try:
+            with self._http_opener(req, cfg, timeout=12, purpose=purpose, allow_redirects=False) as resp:
+                return resp.read(16_384)
+        except Exception as exc:
+            raise _http_failure(exc, secret_values) from None
+
+    def _post_json(self, req: urllib.request.Request, cfg: dict[str, Any], purpose: str, secret_values: list[str]) -> dict[str, Any]:
+        raw = self._post(req, cfg, purpose, secret_values)
+        try:
+            parsed = json.loads(raw.decode("utf-8", errors="replace"))
+        except ValueError:
+            parsed = None
+        if not isinstance(parsed, dict):
+            raise DeliveryUnknownError("The provider sent an unreadable reply. The message may have been sent.")
+        return parsed
+
+    def _deliver_whatsapp_cloud(self, cfg: dict[str, Any], settings: dict[str, str], dest: str, title: str, body: str) -> tuple[str, str]:
+        token = settings["token"]
         payload = {
             "messaging_product": "whatsapp",
             "to": dest.lstrip("+"),
             "type": "template",
             "template": {
-                "name": template_name[:64],
+                "name": settings["template"],
                 "language": {"code": "en_US"},
                 "components": [
                     {
@@ -721,119 +1045,104 @@ class NotificationGateway:
             },
         }
         req = urllib.request.Request(
-            url,
+            f"https://graph.facebook.com/v21.0/{settings['phone_id']}/messages",
             data=json.dumps(payload).encode("utf-8"),
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
             method="POST",
         )
-        try:
-            with self._http_opener(req, cfg, timeout=12, purpose="connect_whatsapp", allow_redirects=False) as resp:
-                raw = resp.read(16_384).decode("utf-8", errors="replace")
-                parsed = json.loads(raw or "{}")
-                if parsed.get("messages"):
-                    return "accepted", "Accepted by WhatsApp Business Cloud API (delivery confirmation is asynchronous)."
-                return "unverified", "WhatsApp API responded without message ID."
-        except Exception as exc:
-            raise NotificationError(_safe_error_text(exc, [token])) from None
+        if self._post_json(req, cfg, "connect_whatsapp", [token]).get("messages"):
+            return "accepted", "Accepted by WhatsApp Business Cloud API (delivery confirmation is asynchronous)."
+        raise DeliveryUnknownError("WhatsApp replied without a message ID. The message may have been sent.")
 
-    def _deliver_ntfy(self, cfg: dict[str, Any], dest: str, title: str, body: str, priority: str) -> tuple[str, str]:
-        token = self._get_secret("ntfy_access_token", "")
-        if not token:
-            raise PermissionError("Authenticated ntfy access token is missing from encrypted storage.")
+    def _deliver_ntfy(self, cfg: dict[str, Any], settings: dict[str, str], dest: str, title: str, body: str, priority: str) -> tuple[str, str]:
+        token = settings["token"]
         prio_map = {"critical": "5", "high": "4", "normal": "3", "daily_summary": "2", "silent_log": "1"}
+        header_title = title[:90]
+        if not header_title.isascii():
+            # HTTP headers are not UTF-8. ntfy reads this standard encoding.
+            header_title = f"=?UTF-8?B?{base64.b64encode(header_title.encode('utf-8')).decode('ascii')}?="
         req = urllib.request.Request(
             dest,
             data=body.encode("utf-8"),
             headers={
                 "Authorization": f"Bearer {token}",
-                "Title": title[:90],
+                "Title": header_title,
                 "Priority": prio_map.get(priority, "3"),
                 "Tags": "shield",
             },
             method="POST",
         )
-        try:
-            with self._http_opener(req, cfg, timeout=10, purpose="connect_ntfy", allow_redirects=False) as resp:
-                _ = resp.read(8192)
-                return "accepted", "Accepted by authenticated private ntfy server."
-        except Exception as exc:
-            raise NotificationError(_safe_error_text(exc, [token])) from None
+        self._post(req, cfg, "connect_ntfy", [token])
+        return "accepted", "Accepted by authenticated private ntfy server."
 
-    def _deliver_telegram(self, cfg: dict[str, Any], dest: str, title: str, body: str) -> tuple[str, str]:
-        token = self._get_secret("telegram_bot_token", "")
-        if not token:
-            raise PermissionError("Telegram Bot API token is missing from encrypted storage.")
-        url = f"https://api.telegram.org/bot{token}/sendMessage"
+    def _deliver_telegram(self, cfg: dict[str, Any], settings: dict[str, str], dest: str, title: str, body: str) -> tuple[str, str]:
+        token = settings["token"]
         payload = {
             "chat_id": dest,
             "text": f"{title}\n\n{body}",
             "disable_web_page_preview": True,
         }
         req = urllib.request.Request(
-            url,
+            f"https://api.telegram.org/bot{token}/sendMessage",
             data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        try:
-            with self._http_opener(req, cfg, timeout=10, purpose="connect_telegram", allow_redirects=False) as resp:
-                parsed = json.loads(resp.read(16_384).decode("utf-8", errors="replace") or "{}")
-                if parsed.get("ok") is True:
-                    return "delivered", "Delivered via official Telegram Bot API (outbound only)."
-                return "failed", "Telegram Bot API returned ok=false."
-        except Exception as exc:
-            raise NotificationError(_safe_error_text(exc, [token])) from None
+        reply = self._post_json(req, cfg, "connect_telegram", [token])
+        if reply.get("ok") is True:
+            return "delivered", "Delivered via official Telegram Bot API (outbound only)."
+        if reply.get("ok") is False:
+            raise NotSentError("Telegram Bot API refused the message (ok=false).")
+        raise DeliveryUnknownError("Telegram sent an unexpected reply. The message may have been sent.")
 
-    def _deliver_approved_email(self, cfg: dict[str, Any], dest: str, title: str, body: str) -> tuple[str, str]:
-        user = self._get_secret("smtp_user", "")
-        pw = self._get_secret("smtp_password", "")
-        host_raw = self._get_secret("smtp_host", "") or "smtp.gmail.com"
-        if not user or not pw:
-            raise PermissionError("Approved email SMTP credentials are not configured in encrypted storage.")
-        if self._smtp_sender is not None:
-            try:
+    def _deliver_approved_email(self, cfg: dict[str, Any], settings: dict[str, str], dest: str, title: str, body: str) -> tuple[str, str]:
+        user, pw = settings["user"], settings["password"]
+        submitted = False
+        try:
+            if self._smtp_sender is not None:
+                submitted = True
                 self._smtp_sender(cfg, dest, title, body)
                 return "accepted", "Accepted by approved SMTP email server."
-            except Exception as exc:
-                raise NotificationError(_safe_error_text(exc, [pw])) from None
-        host = net.check_smtp(host_raw, cfg)
-        msg = EmailMessage()
-        msg["From"], msg["To"], msg["Subject"] = user, dest, f"[JARVIS] {title}"
-        msg.set_content(body)
-        try:
+            host = net.check_smtp(settings["host"], cfg)
+            msg = EmailMessage()
+            msg["From"], msg["To"], msg["Subject"] = user, dest, f"[JARVIS] {title}"
+            msg.set_content(body)
             with smtplib.SMTP_SSL(host, 465, context=ssl.create_default_context(), timeout=15) as server:
                 server.login(user, pw)
+                submitted = True
                 server.send_message(msg)
             return "accepted", "Accepted by approved SMTP TLS server."
         except Exception as exc:
-            raise NotificationError(_safe_error_text(exc, [pw])) from None
+            raise _smtp_failure(exc, [pw], submitted=submitted) from None
 
-    def _deliver_authorized_sms(self, cfg: dict[str, Any], dest: str, title: str, body: str) -> tuple[str, str]:
-        sid = self._get_secret("twilio_account_sid", "")
-        tok = self._get_secret("twilio_auth_token", "")
-        from_num = self._get_secret("twilio_from_number", "")
-        if not sid or not tok or not from_num:
-            raise PermissionError("Authorized SMS (Twilio) credentials are not configured in encrypted storage.")
-        if not re.fullmatch(r"AC[0-9a-fA-F]{32}", sid.strip()):
-            raise ValueError("Invalid Twilio Account SID format.")
-        url = f"https://api.twilio.com/2010-04-01/Accounts/{sid.strip()}/Messages.json"
-        sms_text = f"JARVIS: {title} - {body}"[:155]  # Keep within 1 GSM-7 SMS segment to bound cost
-        form = urllib.parse.urlencode({"To": dest, "From": from_num, "Body": sms_text}).encode("utf-8")
-        auth = base64.b64encode(f"{sid.strip()}:{tok}".encode("utf-8")).decode("ascii")
+    def _deliver_authorized_sms(self, cfg: dict[str, Any], settings: dict[str, str], dest: str, title: str, body: str) -> tuple[str, str]:
+        sid, tok = settings["sid"], settings["token"]
+        form = urllib.parse.urlencode(
+            {"To": dest, "From": settings["from"], "Body": single_segment_sms(f"JARVIS: {title} - {body}")}
+        ).encode("utf-8")
+        auth = base64.b64encode(f"{sid}:{tok}".encode("utf-8")).decode("ascii")
         req = urllib.request.Request(
-            url,
+            f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json",
             data=form,
             headers={"Authorization": f"Basic {auth}", "Content-Type": "application/x-www-form-urlencoded"},
             method="POST",
         )
-        try:
-            with self._http_opener(req, cfg, timeout=12, purpose="connect_sms", allow_redirects=False) as resp:
-                parsed = json.loads(resp.read(16_384).decode("utf-8", errors="replace") or "{}")
-                if parsed.get("sid"):
-                    return "accepted", "Accepted by authorized SMS provider (delivery is asynchronous)."
-                return "unverified", "SMS provider responded without message SID."
-        except Exception as exc:
-            raise NotificationError(_safe_error_text(exc, [tok, auth])) from None
+        if self._post_json(req, cfg, "connect_sms", [tok, auth]).get("sid"):
+            return "accepted", "Accepted by authorized SMS provider (delivery is asynchronous)."
+        raise DeliveryUnknownError("The SMS provider replied without a message ID. The message may have been sent.")
+
+    def _deliver(self, prov: str, cfg: dict[str, Any], settings: dict[str, str], dest: str, title: str, body: str, priority: str) -> tuple[str, str]:
+        if prov == "whatsapp_cloud":
+            return self._deliver_whatsapp_cloud(cfg, settings, dest, title, body)
+        if prov == "ntfy_authenticated":
+            return self._deliver_ntfy(cfg, settings, dest, title, body, priority)
+        if prov == "telegram_bot":
+            return self._deliver_telegram(cfg, settings, dest, title, body)
+        if prov == "approved_email":
+            return self._deliver_approved_email(cfg, settings, dest, title, body)
+        if prov == "authorized_sms":
+            return self._deliver_authorized_sms(cfg, settings, dest, title, body)
+        raise NotSentError(f"Unsupported notification provider '{prov}'.")
 
     # -----------------------------------------------------------------------
     # Centralized Dispatch Entry Point (Sections 2, 3, 4, 5, 6)
@@ -869,82 +1178,60 @@ class NotificationGateway:
         spec = PROVIDER_CATALOG[prov]
         ts = time.time() if now is None else float(now)
 
-        # Check assistant enablement (all assistants allowed for local by default unless explicitly disabled)
-        enabled_assistants = cfg.get("connect_enabled_assistants") or {}
-        if enabled_assistants and enabled_assistants.get(asst) is False:
-            return self._record_delivery(
-                ts=ts, assistant=asst, priority=prio, provider=prov, recipient_id=str(recipient_id or ""),
-                masked_destination="", title=title, body="[Blocked]", redacted=True,
-                status="blocked_policy", detail=f"Notifications disabled for assistant '{asst}'.",
-                dedup_hash="", attempts=0, cost_usd=0.0, is_test=is_test,
-            )
+        recipient_id = str(recipient_id or "")[:64]
 
-        # Sanitize payload BEFORE deduplication, logging, or external transmission
-        if spec["external"]:
-            san = sanitize_external_notification(asst, title, body)
-        else:
-            # Local notifications still strip raw secrets/SSNs so logs stay clean
-            san = {
-                "title": secure.redact(str(title or "").strip())[:120],
-                "body": secure.redact(str(body or "").strip())[:300],
-                "redacted": "[REDACTED]" in secure.redact(f"{title} {body}"),
-                "redacted_categories": [],
-            }
-
+        # Clean the text before anything can store, log, return, or send it
+        san = (
+            sanitize_external_notification(asst, title, body)
+            if spec["external"]
+            else sanitize_local_notification(title, body)
+        )
         dedup_hash = hashlib.sha256(
-            f"{asst}|{prio}|{prov}|{recipient_id or ''}|{san['title'].lower()}|{san['body'].lower()}".encode("utf-8")
+            f"{asst}|{prio}|{prov}|{recipient_id}|{san['title'].lower()}|{san['body'].lower()}".encode("utf-8")
         ).hexdigest()
 
-        # Silent logging priority -> local audit/history only, never external
+        def record(status: str, detail: str, *, attempts: int = 0, commit: bool = True, **changes: Any) -> dict[str, Any]:
+            row = {
+                "ts": ts, "assistant": asst, "priority": prio, "provider": prov, "recipient_id": recipient_id,
+                "masked_destination": "", "title": san["title"], "body": san["body"], "redacted": san["redacted"],
+                "dedup_hash": dedup_hash, "cost_usd": 0.0, "is_test": is_test, **changes,
+            }
+            return self._record_delivery(status=status, detail=detail, attempts=attempts, commit=commit, **row)
+
+        # Assistant permission (allowed unless the owner muted it)
+        if (cfg.get("connect_enabled_assistants") or {}).get(asst) is False:
+            return record("blocked_policy", f"Notifications disabled for assistant '{asst}'.",
+                          body="[Blocked]", redacted=True, dedup_hash="")
+
+        # Silent logging priority -> local history only, never external
         if prio == "silent_log":
-            return self._record_delivery(
-                ts=ts, assistant=asst, priority=prio, provider="local_desktop", recipient_id="",
-                masked_destination="local-log", title=san["title"], body=san["body"],
-                redacted=san["redacted"], status="delivered",
-                detail="Silent log recorded locally; no external push sent.",
-                dedup_hash=dedup_hash, attempts=1, cost_usd=0.0, is_test=is_test,
-            )
+            return record("delivered", "Silent log recorded locally; no external push sent.", attempts=1,
+                          provider="local_desktop", recipient_id="", masked_destination="local-log")
 
-        # Duplicate suppression (skipped only for explicit manually approved tests)
         dedup_win = int(cfg.get("connect_dedup_window_seconds", 900))
-        if not is_test and self._is_duplicate(dedup_hash, dedup_win, ts):
-            return self._record_delivery(
-                ts=ts, assistant=asst, priority=prio, provider=prov, recipient_id=str(recipient_id or ""),
-                masked_destination="", title=san["title"], body=san["body"],
-                redacted=san["redacted"], status="suppressed_duplicate",
-                detail=f"Duplicate notification suppressed within {dedup_win}s window.",
-                dedup_hash=dedup_hash, attempts=0, cost_usd=0.0, is_test=is_test,
-            )
-
-        # Quiet hours enforcement (critical may bypass if configured)
-        if not is_test and self._in_quiet_hours(cfg, hour=hour_override):
-            bypass = prio == "critical" and bool(cfg.get("connect_quiet_hours_allow_critical", True))
-            if not bypass:
-                return self._record_delivery(
-                    ts=ts, assistant=asst, priority=prio, provider=prov, recipient_id=str(recipient_id or ""),
-                    masked_destination="", title=san["title"], body=san["body"],
-                    redacted=san["redacted"], status="deferred_quiet_hours",
-                    detail="Deferred during configured quiet hours.",
-                    dedup_hash=dedup_hash, attempts=0, cost_usd=0.0, is_test=is_test,
-                )
+        duplicate = f"Duplicate notification suppressed within {dedup_win}s window."
+        quiet = (
+            not is_test
+            and self._in_quiet_hours(cfg, hour=hour_override)
+            and not (prio == "critical" and bool(cfg.get("connect_quiet_hours_allow_critical", True)))
+        )
+        quiet_detail = "Held during quiet hours. It stays in the delivery history and is not sent later."
 
         # Local desktop delivery path
         if not spec["external"]:
+            if not is_test and self._is_duplicate(dedup_hash, dedup_win, ts):
+                return record("suppressed_duplicate", duplicate)
+            if quiet:
+                return record("deferred_quiet_hours", quiet_detail)
             st, detail = self._deliver_local_desktop({"assistant": asst, "priority": prio, "title": san["title"], "body": san["body"]})
-            return self._record_delivery(
-                ts=ts, assistant=asst, priority=prio, provider="local_desktop", recipient_id="local",
-                masked_destination="local-desktop", title=san["title"], body=san["body"],
-                redacted=san["redacted"], status=st, detail=detail,
-                dedup_hash=dedup_hash, attempts=1, cost_usd=0.0, is_test=is_test,
-            )
+            return record(st, detail, attempts=1, recipient_id="local", masked_destination="local-desktop")
 
         # ---------------- External Provider Security Gates ----------------
         # 1. Global external notifications toggle (disabled by default)
         if not cfg.get("connect_external_enabled", False):
             raise PermissionError("External notifications are disabled. Enable them explicitly in JARVIS Connect settings.")
         # 2. Per-provider explicit opt-in
-        enabled_provs = cfg.get("connect_enabled_providers") or {}
-        if not enabled_provs.get(prov, False):
+        if not (cfg.get("connect_enabled_providers") or {}).get(prov, False):
             raise PermissionError(f"Notification provider '{prov}' is disabled by default; enable it explicitly first.")
         # 3. Offline Mode gate
         if not cfg.get("allow_internet_tools", False):
@@ -953,37 +1240,20 @@ class NotificationGateway:
         if cfg.get("lockdown", False):
             raise PermissionError("JARVIS Lockdown is active; unauthorized external communications are blocked.")
         # 5. Manually approved test gate
-        if is_test and not manual_approval:
+        if is_test and manual_approval is not True:
             raise PermissionError("Test notifications require explicit manual owner approval.")
 
-        # 6. Rate limits (hourly cap prevents spam or runaway bills)
-        max_per_hour = max(1, min(int(cfg.get("connect_rate_limit_per_hour", 20)), 200))
-        if not self._rate_limiter.allow(f"connect:{prov}", max_per_hour, 3600.0):
-            raise PermissionError(f"Rate limit exceeded for '{prov}' ({max_per_hour}/hour).")
-
-        # 7. Circuit breaker on repeated provider failures
-        with self._lock:
-            hrow = self._db.execute(
-                "SELECT consecutive_failures, circuit_open_until FROM provider_health WHERE provider=?",
-                (prov,),
-            ).fetchone()
-        if hrow and float(hrow[1]) > ts:
-            raise PermissionError(
-                f"Provider '{prov}' is temporarily paused by failure circuit breaker to prevent runaway retries/costs."
-            )
-
-        # 8. Owner-approved, verified recipient gate
+        # 6. Owner-approved, verified recipient gate
         if not recipient_id:
             raise PermissionError("A verified owner-approved recipient_id is required for external notifications.")
+        recipient_sql = """SELECT provider, destination, masked_destination, metadata_json, owner_approved, verified, revoked,
+                                  live_test_succeeded, approval_salt, approval_fingerprint
+                           FROM verified_recipients WHERE id=?"""
         with self._lock:
-            rrow = self._db.execute(
-                """SELECT provider, destination, masked_destination, metadata_json, owner_approved, verified, revoked
-                   FROM verified_recipients WHERE id=?""",
-                (recipient_id,),
-            ).fetchone()
+            rrow = self._db.execute(recipient_sql, (recipient_id,)).fetchone()
         if not rrow:
             raise PermissionError("Recipient is not registered; unauthorized recipients are blocked.")
-        r_prov, dest, masked, meta_json, owner_ok, verified_ok, revoked = rrow
+        r_prov, dest, masked, meta_json, owner_ok, verified_ok, revoked, tested, salt, fingerprint = rrow
         if r_prov != prov:
             raise PermissionError("Recipient does not match the selected notification provider.")
         if revoked or not owner_ok or not verified_ok:
@@ -992,71 +1262,85 @@ class NotificationGateway:
         # Re-validate private destination at send time (defense in depth)
         validate_private_destination(prov, dest, metadata=metadata)
 
-        # 9. Hard spending limit check (paid budgets default to $0.00!)
-        est_cost = float(spec["estimated_cost_usd"])
-        self._check_budget(cfg, prov, est_cost, ts)
+        # 7. Confirmed live test gate. These settings are also the ones used to send, so they cannot change in between.
+        settings = self._provider_settings(cfg, prov, metadata)
+        out_title, out_body = san["title"], san["body"]
+        if is_test:
+            code = f"{secrets.randbelow(900000) + 100000}"
+            test_salt = secrets.token_hex(16)
+            test_fingerprint = self._approval_fingerprint(test_salt, prov, dest, metadata, settings)
+            out_title, out_body = f"Test code {code}", "Enter this code in JARVIS Connect to approve this destination."
+            # The code is never stored or returned, so only someone who received the message can confirm it.
+            san = {**san, "title": "JARVIS Connect live test", "body": "Live test sent with a one-time code."}
+        elif not self._approval_is_current((prov, dest, meta_json, tested, salt, fingerprint), settings):
+            raise LiveTestRequiredError(
+                "This recipient has no confirmed live test for its current settings. "
+                "Send a live test and enter the code it delivers."
+            )
 
-        # 10. Bounded retry loop (never retries permission/auth/budget errors)
+        if quiet:
+            return record("deferred_quiet_hours", quiet_detail)
+
+        est_cost = self._message_cost(cfg, prov, dest)
+        max_per_hour = max(1, min(int(cfg.get("connect_rate_limit_per_hour", 20)), 200))
+
+        # 8. One transaction checks every limit and claims this send, so simultaneous sends cannot pass together.
+        try:
+            with self._transaction():
+                if self._db.execute(recipient_sql, (recipient_id,)).fetchone() != rrow:
+                    raise PermissionError("Recipient changed while this notification was being prepared; external delivery blocked.")
+                paused = self._db.execute(
+                    "SELECT 1 FROM provider_health WHERE provider=? AND circuit_open_until>?", (prov, ts)
+                ).fetchone()
+                if paused:
+                    raise PermissionError(
+                        f"Provider '{prov}' is temporarily paused by failure circuit breaker to prevent runaway retries/costs."
+                    )
+                if not is_test and self._is_duplicate(dedup_hash, dedup_win, ts):
+                    return record("suppressed_duplicate", duplicate, commit=False)
+                recent = self._db.execute(
+                    """SELECT COUNT(*) FROM delivery_history WHERE provider=? AND ts>?
+                       AND status IN ('queued', 'accepted', 'delivered', 'failed', 'unverified')""",
+                    (prov, ts - 3600),
+                ).fetchone()[0]
+                if recent >= max_per_hour:
+                    raise PermissionError(f"Rate limit exceeded for '{prov}' ({max_per_hour}/hour).")
+                self._reserve_spend(cfg, prov, est_cost, ts)
+                if is_test:
+                    self._db.execute(
+                        """UPDATE verified_recipients SET test_code_hash=?, test_code_expires=?, test_code_attempts=0,
+                                  test_salt=?, test_fingerprint=? WHERE id=?""",
+                        (hashlib.sha256(f"{test_salt}:{code}".encode("utf-8")).hexdigest(),
+                         ts + LIVE_TEST_CODE_TTL_SECONDS, test_salt, test_fingerprint, recipient_id),
+                    )
+                sent = record("queued", "Sending.", masked_destination=masked, cost_usd=est_cost, commit=False)
+        except SpendingLimitExceededError:
+            secure.audit("connect_budget_blocked", {"provider": prov, "assistant": asst})
+            raise
+
+        # 9. Retry only when the connection was never made. Repeating anything else could send and charge twice.
         attempts = 0
-        last_err = ""
         retries = max(0, min(int(max_retries), 2))
-        status = "failed"
-        detail = ""
-        for _ in range(retries + 1):
+        while True:
             attempts += 1
             try:
-                if prov == "whatsapp_cloud":
-                    status, detail = self._deliver_whatsapp_cloud(cfg, dest, san["title"], san["body"], metadata)
-                elif prov == "ntfy_authenticated":
-                    status, detail = self._deliver_ntfy(cfg, dest, san["title"], san["body"], prio)
-                elif prov == "telegram_bot":
-                    status, detail = self._deliver_telegram(cfg, dest, san["title"], san["body"])
-                elif prov == "approved_email":
-                    status, detail = self._deliver_approved_email(cfg, dest, san["title"], san["body"])
-                elif prov == "authorized_sms":
-                    status, detail = self._deliver_authorized_sms(cfg, dest, san["title"], san["body"])
-                break
-            except (PermissionError, ValueError):
-                raise
-            except NotificationError as exc:
-                last_err = str(exc)
-                status = "failed"
-                detail = last_err
+                status, detail = self._deliver(prov, cfg, settings, dest, out_title, out_body, prio)
+            except NotSentError as exc:
+                if exc.retryable and attempts <= retries:
+                    continue
+                status, detail = "failed", str(exc)
+            except DeliveryUnknownError as exc:
+                status, detail = "unverified", str(exc)
+            except Exception as exc:
+                status, detail = "unverified", _safe_error_text(exc, list(settings.values()))
+            break
 
-        # Update provider circuit breaker & monthly spend
-        if status in ("accepted", "delivered"):
-            if est_cost > 0.0:
-                self._record_spend(prov, est_cost, ts)
-            with self._lock:
-                self._db.execute(
-                    "UPDATE provider_health SET consecutive_failures=0, circuit_open_until=0, last_success_at=?, live_test_verified=CASE WHEN ? THEN 1 ELSE live_test_verified END WHERE provider=?",
-                    (_now_iso(), int(bool(is_test)), prov),
-                )
-                if is_test:
-                    self._db.execute("UPDATE verified_recipients SET live_test_succeeded=1 WHERE id=?", (recipient_id,))
-                self._db.commit()
-        else:
-            with self._lock:
-                cur_fail = int(hrow[0]) + 1 if hrow else 1
-                open_until = ts + 1800 if cur_fail >= 3 else 0.0
-                self._db.execute(
-                    "UPDATE provider_health SET consecutive_failures=?, circuit_open_until=? WHERE provider=?",
-                    (cur_fail, open_until, prov),
-                )
-                self._db.commit()
-
+        result = self._finish_send(sent, prov, status, detail, attempts, est_cost, ts)
         secure.audit(
             "connect_notification_sent" if status in ("accepted", "delivered") else "connect_notification_failed",
             {"assistant": asst, "provider": prov, "priority": prio, "status": status, "redacted": san["redacted"]},
         )
-        return self._record_delivery(
-            ts=ts, assistant=asst, priority=prio, provider=prov, recipient_id=recipient_id,
-            masked_destination=masked, title=san["title"], body=san["body"],
-            redacted=san["redacted"], status=status, detail=detail,
-            dedup_hash=dedup_hash, attempts=attempts,
-            cost_usd=est_cost if status in ("accepted", "delivered") else 0.0,
-            is_test=is_test,
-        )
+        return result
 
     # -----------------------------------------------------------------------
     # Dashboard & Governance Controls (Section 7)
@@ -1100,12 +1384,13 @@ class NotificationGateway:
                     "consecutive_failures": int(r[1]),
                     "circuit_open": float(r[2]) > time.time(),
                     "last_success_at": r[3],
-                    "live_test_verified": bool(r[4]),
-                }
+                                    }
                 for r in self._db.execute(
-                    "SELECT provider, consecutive_failures, circuit_open_until, last_success_at, live_test_verified FROM provider_health"
+                    "SELECT provider, consecutive_failures, circuit_open_until, last_success_at FROM provider_health"
                 ).fetchall()
             }
+        recipients = self.list_recipients(cfg)
+        tested = {"local_desktop"} | {r["provider"] for r in recipients if r["live_test_succeeded"]}
         providers_view = []
         for pid, meta in PROVIDER_CATALOG.items():
             spent, cnt = self._monthly_spend(pid)
@@ -1114,10 +1399,10 @@ class NotificationGateway:
                 "id": pid,
                 **meta,
                 "enabled": True if pid == "local_desktop" else bool(cfg.get("connect_external_enabled") and enabled_provs.get(pid, False)),
-                "monthly_budget_usd": 0.0 if not meta["requires_payment"] else max(0.0, float(budgets.get(pid, 0.0))),
+                "monthly_budget_usd": 0.0 if not meta["requires_payment"] else _money(budgets.get(pid)),
                 "spent_this_month_usd": round(spent, 4),
                 "messages_this_month": cnt,
-                "live_test_verified": bool(h.get("live_test_verified", False)),
+                "live_test_verified": pid in tested,
                 "circuit_open": bool(h.get("circuit_open", False)),
                 "last_success_at": h.get("last_success_at"),
             })
@@ -1137,10 +1422,10 @@ class NotificationGateway:
                 for aid, desc in ASSISTANTS.items()
             ],
             "providers": providers_view,
-            "recipients": self.list_recipients(),
+            "recipients": recipients,
             "history": self.delivery_history(30),
             "honesty_notice": (
                 "Local notifications work offline immediately. External providers remain unverified "
-                "until the owner configures credentials, verifies a recipient, and completes a real test message."
+                "until the owner configures credentials, verifies a recipient, and confirms the code from a real test message."
             ),
         }

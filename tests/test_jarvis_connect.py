@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import socket
 import time
 import urllib.error
@@ -56,6 +57,27 @@ def _make_gateway(tmp_path: Path, secrets_map: dict[str, str] | None = None, htt
         local_sink=local_events.append,
     )
     return gw, local_events
+
+
+def _approve(gw, cfg, rid: str) -> None:
+    """Complete a live test through mocked transports, reading the code from the outgoing message."""
+    http, smtp, seen = gw._http_opener, gw._smtp_sender, []
+
+    def _capture(req, *_a, **_k):
+        seen.append(urllib.parse.unquote_plus(req.data.decode()) + str(req.headers))
+        return _FakeHTTPResponse({"ok": True, "sid": "SM_test", "messages": [{"id": "wamid.test"}]})
+
+    gw._http_opener = _capture
+    gw._smtp_sender = lambda _c, _d, title, body: seen.append(title + body)
+    row = gw._db.execute("SELECT provider FROM verified_recipients WHERE id=?", (rid,)).fetchone()
+    try:
+        result = gw.send_notification(cfg, assistant="jarvis", priority="normal", title="t", body="b", provider=row[0],
+                                      recipient_id=rid, is_test=True, manual_approval=True)
+    finally:
+        gw._http_opener, gw._smtp_sender = http, smtp
+    code = re.search(r"Test code (\d{6})", seen[0]).group(1)
+    assert code not in json.dumps(result)
+    assert gw.confirm_live_test(cfg, rid, code)["live_test_succeeded"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -189,6 +211,7 @@ def test_unauthorized_recipients_and_public_topics_blocked(isolated_app, tmp_pat
 
         # Verify, send, then revoke -> revoked recipient is immediately blocked
         gw.verify_recipient(cfg, reg["id"], reg["verification_code"])
+        _approve(gw, cfg, reg["id"])
         ok = gw.send_notification(
             cfg,
             assistant="sentinel",
@@ -250,6 +273,7 @@ def test_sensitive_information_redacted_in_external_messages(isolated_app, tmp_p
     try:
         reg = gw.register_recipient(cfg, provider="telegram_bot", label="Owner", destination="112233445", owner_approved=True)
         gw.verify_recipient(cfg, reg["id"], reg["verification_code"])
+        _approve(gw, cfg, reg["id"])
         res = gw.send_notification(
             cfg,
             assistant="sentinel",
@@ -316,6 +340,7 @@ def test_offline_lockdown_dedup_and_quiet_hours(isolated_app, tmp_path):
             )
         cfg["lockdown"] = False
 
+        _approve(gw, cfg, reg["id"])
         # Duplicate notifications are suppressed within window
         now = 1_750_000_000.0
         first = gw.send_notification(
@@ -423,6 +448,14 @@ def test_spending_limits_whatsapp_sms_inbound_block_and_secret_safety(isolated_a
         sms = gw.register_recipient(cfg, provider="authorized_sms", label="Owner SMS", destination="+15550108888", owner_approved=True)
         gw.verify_recipient(cfg, sms["id"], sms["verification_code"])
 
+        # Approve both with a temporary budget, then clear the spending this used
+        cfg["connect_monthly_budget_usd"] = {"whatsapp_cloud": 1.0, "authorized_sms": 1.0}
+        _approve(gw, cfg, wa["id"])
+        _approve(gw, cfg, sms["id"])
+        cfg["connect_monthly_budget_usd"] = {"whatsapp_cloud": 0.0, "authorized_sms": 0.0}
+        gw._db.execute("DELETE FROM monthly_spend")
+        gw._db.commit()
+
         # Default $0.00 spending limit blocks BOTH paid providers!
         with pytest.raises(notifications.SpendingLimitExceededError):
             gw.send_notification(cfg, assistant="sentinel", priority="critical", title="Alert", body="Review locally.", provider="whatsapp_cloud", recipient_id=wa["id"])
@@ -463,11 +496,13 @@ def test_spending_limits_whatsapp_sms_inbound_block_and_secret_safety(isolated_a
             owner_approved=True,
         )
         gw.verify_recipient(cfg, ntfy_r["id"], ntfy_r["verification_code"])
+        _approve(gw, cfg, ntfy_r["id"])
         ntfy_res = gw.send_notification(cfg, assistant="tuki", priority="normal", title="Build finished", body="Review logs in JARVIS.", provider="ntfy_authenticated", recipient_id=ntfy_r["id"])
         assert ntfy_res["status"] == "accepted"
 
         em_r = gw.register_recipient(cfg, provider="approved_email", label="Owner Email", destination="owner@example.test", owner_approved=True)
         gw.verify_recipient(cfg, em_r["id"], em_r["verification_code"])
+        _approve(gw, cfg, em_r["id"])
         em_res = gw.send_notification(cfg, assistant="jarvis", priority="daily_summary", title="Daily Summary", body="3 tasks due today.", provider="approved_email", recipient_id=em_r["id"])
         assert em_res["status"] == "accepted"
 

@@ -1511,7 +1511,7 @@ class App:
                 identity_type=str(data.get("identity_type") or ""),
                 label=str(data.get("label") or ""),
                 value=str(data.get("value") or ""),
-                owner_authorized=bool(data.get("owner_authorized", False)),
+                owner_authorized=data.get("owner_authorized") is True,
                 authorization_note=str(data.get("authorization_note") or "owner_self"),
             )
         if action == "remove_identity":
@@ -1535,7 +1535,7 @@ class App:
                 confidence=str(data.get("confidence") or "unverified"),
                 supporting_evidence=str(data.get("supporting_evidence") or ""),
                 recommended_measures=list(data.get("recommended_measures") or []),
-                source_verified=bool(data.get("source_verified", False)),
+                source_verified=data.get("source_verified") is True,
                 affects_owner_requested=bool(data.get("affects_owner", False)),
             )
         if action == "create_removal":
@@ -1552,8 +1552,8 @@ class App:
             return shield.approve_removal_request(
                 self.cfg,
                 str(data.get("id") or ""),
-                owner_approved=bool(data.get("owner_approved", False)),
-                approve_id_doc=bool(data.get("approve_id_doc", False)),
+                owner_approved=data.get("owner_approved") is True,
+                approve_id_doc=data.get("approve_id_doc") is True,
             )
         if action == "update_removal":
             return shield.update_removal_status(
@@ -1604,7 +1604,7 @@ class App:
                 str(data.get("target_state") or ""),
                 reason=str(data.get("reason") or ""),
                 actor=str(data.get("actor") or "owner"),
-                owner_authenticated=bool(data.get("owner_authenticated", False)),
+                owner_authenticated=data.get("owner_authenticated") is True,
                 recovery_token=str(data.get("recovery_token") or ""),
             )
         if action == "issue_recovery_challenge":
@@ -1615,7 +1615,7 @@ class App:
             return shield.decide_pending_action(
                 self.cfg,
                 str(data.get("id") or ""),
-                approve=bool(data.get("approve", False)),
+                approve=data.get("approve") is True,
                 nonce=str(data.get("nonce") or ""),
                 actor="owner",
             )
@@ -1670,6 +1670,10 @@ class App:
                     budgets = dict(self.cfg.get("connect_monthly_budget_usd") or {})
                     budgets[prov] = bud
                     self.cfg["connect_monthly_budget_usd"] = budgets
+                if "cost_per_message_usd" in data and notifications.PROVIDER_CATALOG[prov]["requires_payment"]:
+                    costs = dict(self.cfg.get("connect_cost_per_message_usd") or {})
+                    costs[prov] = max(0.0, min(float(data.get("cost_per_message_usd") or 0.0), 100.0))
+                    self.cfg["connect_cost_per_message_usd"] = costs
                 if prov == "ntfy_authenticated" and data.get("ntfy_server_url"):
                     self.cfg["connect_ntfy_server_url"] = str(data.get("ntfy_server_url")).strip()[:200]
             if data.get("set_default"):
@@ -1704,7 +1708,7 @@ class App:
                 provider=str(data.get("provider") or ""),
                 label=str(data.get("label") or ""),
                 destination=str(data.get("destination") or ""),
-                owner_approved=bool(data.get("owner_approved", False)),
+                owner_approved=data.get("owner_approved") is True,
                 metadata=data.get("metadata") if isinstance(data.get("metadata"), dict) else None,
             )
         if action == "verify_recipient":
@@ -1713,6 +1717,8 @@ class App:
                 str(data.get("recipient_id") or ""),
                 str(data.get("code") or ""),
             )
+        if action == "confirm_live_test":
+            return gw.confirm_live_test(self.cfg, str(data.get("recipient_id") or ""), str(data.get("code") or ""))
         if action == "revoke_recipient":
             return {"revoked": gw.revoke_recipient(str(data.get("recipient_id") or ""))}
         if action == "send_test":
@@ -1725,7 +1731,7 @@ class App:
                 provider=str(data.get("provider") or "local_desktop"),
                 recipient_id=data.get("recipient_id"),
                 is_test=True,
-                manual_approval=bool(data.get("manual_approval", False)),
+                manual_approval=data.get("manual_approval") is True,
             )
         if action == "send":
             return gw.send_notification(

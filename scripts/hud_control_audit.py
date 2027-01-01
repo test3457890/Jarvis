@@ -971,6 +971,57 @@ def audit(app, cfg, code, files, url):
             expect(page.locator("#feed-sub-list")).to_contain_text("No saved feed subscriptions")
             page.locator("#connections-panel summary").click()
 
+        @check("Connect live test", "pair a recipient, send a mocked live test, enter the received code, revoke", "only the received code approves the recipient, and local alerts show in the HUD")
+        def _():
+            gw, sent, saved = app._get_notifications(), [], dict(app.cfg)
+
+            class Reply:
+                def read(self, _size=-1): return b'{"ok": true}'
+                def __enter__(self): return self
+                def __exit__(self, *_args): return False
+
+            def mocked_telegram(request, _cfg, **_options):
+                sent.append(json.loads(request.data)["text"])
+                return Reply()
+
+            real = gw._get_secret, gw._http_opener
+            gw._get_secret = lambda name, default="": {"telegram_bot_token": "synthetic-token"}.get(name, default)
+            gw._http_opener = mocked_telegram
+            app.cfg.update(allow_internet_tools=True, connect_external_enabled=True,
+                           connect_enabled_providers={"telegram_bot": True})
+            status, row = page.locator("#connect-status"), page.locator("#connect-recipients-list")
+            try:
+                page.locator("#notifications-panel summary").click()
+                page.locator("#connect-rcpt-provider").select_option("telegram_bot")
+                page.locator("#connect-rcpt-label").fill("Audit phone")
+                page.locator("#connect-rcpt-dest").fill("112233445")
+                page.locator("#connect-recipient-form button").click()
+                expect(status).to_contain_text("Pairing code:")
+                row.get_by_label("Confirm pairing code for Audit phone").fill(status.inner_text()[-6:])
+                row.get_by_role("button", name="Confirm pairing code").click()
+                expect(row).to_contain_text("VERIFIED · UNTESTED")
+                row.get_by_role("button", name="Send live test").click()
+                expect(status).to_contain_text("Enter the code from that message")
+                code = sent[0].split("Test code ")[1][:6]
+                assert code not in page.locator("body").inner_text(), "the HUD must not show the code it sent"
+                received = row.get_by_label("Confirm received code for Audit phone")
+                received.fill("000000")
+                row.get_by_role("button", name="Confirm received code").click()
+                expect(status).to_contain_text("does not match")
+                received.fill(code)
+                row.get_by_role("button", name="Confirm received code").click()
+                expect(row).to_contain_text("VERIFIED · TESTED")
+                row.get_by_role("button", name="Revoke").click()
+                expect(row).to_contain_text("REVOKED")
+                page.locator("#connect-send-test").click()
+                expect(page.locator("#log")).to_contain_text("JARVIS Connect Test Notification")
+                assert len(sent) == 1, f"expected one mocked message, got {len(sent)}"
+                page.locator("#notifications-panel summary").click()
+            finally:
+                gw._get_secret, gw._http_opener = real
+                app.cfg.clear()
+                app.cfg.update(saved)
+
         @check("Hardware, Modes & Temp chat", "inspect hardware, test Research/Cybersecurity/Both, toggle Temp chat", "hardware summary shown, new modes/assistant work, temporary chat toggles")
         def _():
             page.locator("#setup-panel summary").click()

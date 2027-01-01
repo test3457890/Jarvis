@@ -869,7 +869,7 @@
       <p class="hint">Centralized outbound-only notification gateway shared by Sentinel, Scrooge, TUKI, Watchdog, PC Health, JARVIS, and Arbiter. Defaults to local desktop notifications; paid budgets default to $0.00; incoming commands are blocked.</p>
       <div class="memory-actions" style="margin-bottom:8px;flex-wrap:wrap;gap:6px">
         <button id="connect-refresh" type="button">Refresh Connect status</button>
-        <button id="connect-send-test" type="button">Send manually approved test</button>
+        <button id="connect-send-test" type="button">Send local desktop test</button>
         <button id="connect-disable-all" type="button" style="border-color:var(--warn,#ff6b6b);color:var(--warn,#ff6b6b)">Disable all external notifications</button>
       </div>
       <div id="connect-status" role="status" class="hint"></div>
@@ -1252,6 +1252,7 @@ es.onmessage = e => {
       'Reply ' + ev.data.response_seconds.toFixed(2) + 's';
   }
   else if (ev.kind === 'system') add('system', ev.data);
+  else if (ev.kind === 'notification') add('system', `${ev.data.title}: ${ev.data.body}`);
   else if (ev.kind === 'toggles') setToggles(ev.data);
   else if (ev.kind === 'pending') {
     if (ev.data) setPending(ev.data);
@@ -2448,6 +2449,17 @@ $('sentinel-kill-switch').onclick = async () => {
     $('sentinel-status').textContent = error.message || 'Could not activate Security Kill Switch.';
   }
 };
+async function connectAction(payload, done) {
+  let message;
+  try {
+    const r = await api('/api/notifications', payload);
+    if (r.error) throw new Error(r.error);
+    message = done(r);
+  } catch (error) { message = error.message || 'The Connect request failed.'; }
+  // Reloading the panel rewrites the status line, so the result is shown after it.
+  await loadConnectNotifications();
+  $('connect-status').textContent = message;
+}
 async function loadConnectNotifications() {
   try {
     const st = await api('/api/notifications');
@@ -2500,11 +2512,30 @@ async function loadConnectNotifications() {
         if (!rc.revoked) {
           const revBtn = el('button', '', 'Revoke');
           revBtn.type = 'button';
-          revBtn.onclick = async () => {
-            const r = await api('/api/notifications', { action: 'revoke_recipient', recipient_id: rc.id });
-            if (r.error) $('connect-status').textContent = r.error; else loadConnectNotifications();
-          };
+          revBtn.onclick = () => connectAction({ action: 'revoke_recipient', recipient_id: rc.id }, () => 'Recipient revoked.');
           row.appendChild(revBtn);
+          const codeStep = (label, action) => {
+            const code = el('input', '');
+            code.inputMode = 'numeric';
+            code.maxLength = 6;
+            code.setAttribute('aria-label', `${label} for ${rc.label}`);
+            const btn = el('button', '', label);
+            btn.type = 'button';
+            btn.onclick = () => connectAction({ action, recipient_id: rc.id, code: code.value }, () => 'Code confirmed.');
+            row.append(code, btn);
+          };
+          if (!rc.verified) codeStep('Confirm pairing code', 'verify_recipient');
+          else {
+            const testBtn = el('button', '', 'Send live test');
+            testBtn.type = 'button';
+            testBtn.onclick = () => {
+              if (!window.confirm(`Send one real test message to ${rc.masked_destination}? A paid provider may charge for it.`)) return;
+              connectAction({ action: 'send_test', manual_approval: true, provider: rc.provider, recipient_id: rc.id },
+                r => `Live test: ${r.status} (${r.detail}) Enter the code from that message to approve this recipient.`);
+            };
+            row.appendChild(testBtn);
+            if (rc.live_test_waiting) codeStep('Confirm received code', 'confirm_live_test');
+          }
         }
         rBox.appendChild(row);
       }
@@ -2554,7 +2585,7 @@ $('connect-disable-all').onclick = async () => {
   } catch (error) { $('connect-status').textContent = error.message || 'Failed to disable external notifications.'; }
 };
 $('connect-send-test').onclick = async () => {
-  if (!window.confirm('Send a manually approved test notification via the active default provider?')) return;
+  if (!window.confirm('Send a manually approved test notification on this computer?')) return;
   try {
     const r = await api('/api/notifications', { action: 'send_test', manual_approval: true, provider: 'local_desktop' });
     if (r.error) throw new Error(r.error);
@@ -2573,9 +2604,9 @@ $('connect-recipient-form').onsubmit = async (ev) => {
       owner_approved: true,
     });
     if (r.error) throw new Error(r.error);
-    $('connect-status').textContent = `Recipient registered (unverified). Verification code: ${r.verification_code}`;
     $('connect-recipient-form').reset();
-    loadConnectNotifications();
+    await loadConnectNotifications();
+    $('connect-status').textContent = `Recipient registered (unverified). Pairing code: ${r.verification_code}`;
   } catch (error) { $('connect-status').textContent = error.message || 'Could not register recipient.'; }
 };
 $('connect-quiet-form').onsubmit = async (ev) => {

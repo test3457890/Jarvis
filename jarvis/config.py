@@ -179,6 +179,8 @@ DEFAULTS = {
     "connect_enabled_providers": {},
     "connect_enabled_assistants": {},
     "connect_monthly_budget_usd": {"whatsapp_cloud": 0.0, "authorized_sms": 0.0},
+    # Owner-set price per message, used when it is higher than the built-in estimate or the country is not US/Canada.
+    "connect_cost_per_message_usd": {},
     "connect_quiet_hours_enabled": False,
     "connect_quiet_hours": [22, 7],
     "connect_quiet_hours_allow_critical": True,
