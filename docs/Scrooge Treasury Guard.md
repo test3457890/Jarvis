@@ -103,5 +103,5 @@ All open approvals are withdrawn. Ask for new ones.
 ### Limits of this protection
 
 - It does not stop a program that already runs as your operating system user. Such a program can change JARVIS itself.
-- Setting the computer's clock forward starts a new day or month.
-- Approval details are stored in the local database without extra encryption.
+- Moving the clock or time zone forward while JARVIS runs does not start a new day or month. After a restart, JARVIS has to believe the computer's clock. Every reservation still needs its own owner approval.
+- Approval details are stored in the local database without extra encryption. On macOS and Linux only your user can read the file. On Windows your user folder protects it. The details are removed 30 days after a request expires. The hash, type, amount, and dates stay.

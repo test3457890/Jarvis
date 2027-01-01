@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import datetime as dt
 import secrets
+import sys
+import time
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
@@ -84,8 +86,24 @@ def _dec(val: Any) -> Decimal:
 TOTALS = frozenset({"daily", "monthly"})
 
 
+def _uptime() -> float:
+    """Seconds on a clock that nobody can set, and that also counts while the computer sleeps."""
+    if hasattr(time, "CLOCK_BOOTTIME"):
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    if sys.platform == "darwin":
+        return time.clock_gettime(time.CLOCK_MONOTONIC_RAW)
+    return time.monotonic()
+
+
+_STARTED = time.time(), _uptime(), dt.datetime.now().astimezone().tzinfo
+CLOCK_SLACK_SECONDS = 600
+
+
 def _today() -> str:
-    return dt.date.today().isoformat()
+    """The local date. Moving the clock or time zone forward while JARVIS runs does not start a new day or month."""
+    wall, uptime, zone = _STARTED
+    latest = wall + (_uptime() - uptime) + CLOCK_SLACK_SECONDS
+    return dt.datetime.fromtimestamp(min(time.time(), latest), zone).date().isoformat()
 
 
 def _used(mem, *, since: str = "", category: str = "", project_id: str = "") -> Decimal:
@@ -233,9 +251,11 @@ def reserve_spending(
             if kill or state in scrooge_circuit_breaker.BLOCKED_EXECUTION_STATES:
                 raise PermissionError(f"Blocked: Scrooge is in {state}.")
             approval = mem.db.execute(
-                "SELECT status, financial_amount FROM scrooge_approvals WHERE id=?", (approval_id,)).fetchone()
+                "SELECT status, financial_amount, expires_at FROM scrooge_approvals WHERE id=?", (approval_id,)).fetchone()
             if not approval or approval[0] != "approved" or Decimal(approval[1]) != amount:
                 raise PermissionError("Spending blocked: the owner has not approved exactly this amount.")
+            if approval[2] <= now:
+                raise PermissionError("Spending blocked: this approval has expired.")
             if mem.db.execute("SELECT 1 FROM scrooge_spending WHERE approval_id=?", (approval_id,)).fetchone():
                 raise PermissionError("Spending blocked: this approval was already used for a reservation.")
             remaining = _check_rooms(_rooms(mem, category, project_id), amount)

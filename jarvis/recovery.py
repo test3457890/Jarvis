@@ -1,5 +1,6 @@
 """Atomic backups of the local SQLite data, with validated transactional restore."""
 import json
+import os
 import sqlite3
 import uuid
 from contextlib import closing
@@ -18,6 +19,8 @@ def backup(memory):
         with memory._lock, closing(sqlite3.connect(temporary)) as destination:
             memory.db.backup(destination)
             destination.execute("PRAGMA journal_mode=DELETE")
+        if os.name != 'nt':
+            os.chmod(temporary, 0o600)
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
