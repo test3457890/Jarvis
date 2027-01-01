@@ -20,7 +20,7 @@ from unittest.mock import MagicMock, patch
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
-from jarvis import config, memory, net, nomad, setupwizard, webui
+from jarvis import config, memory, net, nomad, owner_auth, scrooge_approvals, setupwizard, webui
 from jarvis.__main__ import App
 
 OUT = Path("hud-captures")
@@ -1048,6 +1048,40 @@ def audit(app, cfg, code, files, url):
             expect(page.locator("#companion-status")).to_contain_text("Disabled by default")
             page.screenshot(path=OUT / "nextgen-phase8-pro-geo.png")
             page.locator("#pro-geo-panel summary").click()
+
+        @check("Money Mode approvals", "review a made-up action, wrong passphrase, approve, deny",
+               "complete action shown; only the owner passphrase approves it")
+        def _():
+            passphrase = "synthetic audit passphrase"
+            with patch.object(owner_auth, "SCRYPT_N", 2**4):
+                owner_auth.enroll(passphrase)
+            granted = dict(app.cfg.get("domain_permissions") or {})
+            app.cfg["domain_permissions"] = {**granted, "finance": True}
+            try:
+                one, two = (scrooge_approvals.request_approval(
+                    app.memory, app.cfg, action_type="upload_external_file", recipient=name, platform="Example platform",
+                    risks="The file leaves this computer.", payload={"file": "example.png", "note": "long text " * 40 + "END"})
+                    for name in ("First client", "Second client"))
+                page.goto(url)
+                page.evaluate("document.getElementById('scrooge-panel').open = true")
+                page.locator("#finance-refresh").click()
+                card = page.locator(f"[data-approval='{one['id']}']")
+                for text in ("First client", "Example platform", "The file leaves this computer.", "example.png", "END"):
+                    expect(card).to_contain_text(text)
+                card.scroll_into_view_if_needed()
+                page.screenshot(path=str(OUT / "audit-scrooge-approval.png"))
+                card.get_by_label("Owner passphrase").fill("a wrong passphrase")
+                card.get_by_role("button", name="Approve this action once").click()
+                expect(card).to_contain_text("not correct")
+                assert scrooge_approvals.get_approval(app.memory, one["id"])["status"] == "pending"
+                card.get_by_label("Owner passphrase").fill(passphrase)
+                card.get_by_role("button", name="Approve this action once").click()
+                until(lambda: scrooge_approvals.get_approval(app.memory, one["id"])["status"] == "approved")
+                page.locator(f"[data-approval='{two['id']}']").get_by_role("button", name="Deny").click()
+                until(lambda: scrooge_approvals.get_approval(app.memory, two["id"])["status"] == "denied")
+                expect(page.locator("#scrooge-approvals-status")).to_contain_text("Nothing is waiting")
+            finally:
+                app.cfg["domain_permissions"] = granted
 
         @check("Dedicated Workspaces", "switch across Console, Vitals, Audit, Repair, Runs, Professional & Settings", "each tab activates its panel and captures screenshots")
         def _():

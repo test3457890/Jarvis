@@ -1,73 +1,74 @@
-"""Scrooge Financial Recovery: owner-controlled incident investigation and post-freeze recovery.
+"""Scrooge Financial Recovery: the only way to end a financial freeze.
 
-Scrooge cannot automatically unlock itself.
-Recovery requires:
-- Reconciliation with authoritative account records
-- Incident investigation notes
-- Verification of security controls (Sentinel)
-- Review of market data reliability
-- Explicit owner authorization
-- Compliance review where applicable
+Scrooge cannot unlock itself. A flag in a request proves nothing, so recovery needs the owner passphrase.
+It also needs:
+- No account whose latest reconciliation failed (read from the records, not from the request)
+- Investigation notes
+- The owner's statement that account records, market data, and compliance were reviewed
+- No active JARVIS Lockdown, and trusted compliance and treasury policies
 """
 from __future__ import annotations
 
 import datetime as dt
 from typing import Any
 
-from . import config, domains, scrooge_audit, scrooge_circuit_breaker, scrooge_compliance, secure, sentinel
+from . import (
+    domains,
+    owner_auth,
+    scrooge_approvals,
+    scrooge_audit,
+    scrooge_circuit_breaker,
+    scrooge_compliance,
+    scrooge_reconciliation,
+    scrooge_treasury,
+    sentinel,
+)
 
 
 def recover_from_freeze(
     mem,
     cfg: dict[str, Any],
     *,
-    caller: str = "scrooge",
-    owner_authorized: bool = False,
+    owner_passphrase: str = "",
     reconciliation_verified: bool = False,
     investigation_notes: str = "",
     market_data_reviewed: bool = False,
     compliance_reviewed: bool = False,
     target_state: str = "PAPER_TRADING",
 ) -> dict[str, Any]:
-    """Unlock from FINANCIAL_FREEZE / CRITICAL_LOCKDOWN only when all owner & security gates pass."""
+    """End a freeze as the owner, only when every check passes."""
     domains.check_domain_access(cfg, "finance", write=False)
-    if caller.lower() in ("scrooge", "ai", "agent", "llm", "model") or not owner_authorized:
-        secure.audit("scrooge_self_unlock_blocked", {"caller": caller})
-        raise PermissionError("Scrooge cannot automatically unlock itself; explicit owner authorization is required.")
+    before = scrooge_circuit_breaker.get_circuit_state(mem, cfg)
+    seen = scrooge_circuit_breaker.last_incident(mem)
     if target_state not in ("PAPER_TRADING", "MONITORING", "RECOVERY_REVIEW"):
         raise ValueError("Target recovery state must be PAPER_TRADING, MONITORING, or RECOVERY_REVIEW.")
-    if not reconciliation_verified:
+    if reconciliation_verified is not True:
         raise PermissionError("Recovery blocked: authoritative account reconciliation must be verified first.")
-    if not str(investigation_notes or "").strip():
+    notes = str(investigation_notes or "").strip()
+    if not notes:
         raise PermissionError("Recovery blocked: incident investigation notes are required.")
-    if not market_data_reviewed:
+    if market_data_reviewed is not True:
         raise PermissionError("Recovery blocked: market data reliability must be reviewed.")
-    if not compliance_reviewed:
+    if compliance_reviewed is not True:
         raise PermissionError("Recovery blocked: compliance posture must be reviewed.")
-
+    open_accounts = scrooge_reconciliation.unresolved_accounts(mem)
+    if open_accounts:
+        raise PermissionError(
+            f"Recovery blocked: the latest reconciliation failed for {', '.join(open_accounts)}. Reconcile again first.")
     posture = sentinel.audit_posture(cfg)
     if posture.get("lockdown"):
         raise PermissionError("Recovery blocked: JARVIS global Lockdown is still active.")
     scrooge_compliance.load_verified_policy()
+    scrooge_treasury.load_treasury_policy()
 
-    scrooge_circuit_breaker.init_db(mem)
-    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    kill_path = config.APP_DIR / "scrooge_kill_switch"
-    if kill_path.exists():
-        kill_path.unlink(missing_ok=True)
-    with mem._lock, mem.db:
-        mem.db.execute(
-            "UPDATE scrooge_circuit_state SET state=?, kill_switch_active=0, incident_reason='', updated_at=? WHERE id=1",
-            (target_state, now),
-        )
+    owner_auth.require_owner(owner_passphrase, "scrooge_financial_recovery")
+    scrooge_approvals.revoke_all_pending(mem)
+    scrooge_circuit_breaker.release(mem, target_state, seen)
     scrooge_audit.record_audit(
-        mem,
-        "financial_recovery_completed",
-        {"target_state": target_state, "notes": investigation_notes[:200]},
-        actor="owner",
-    )
+        mem, "financial_recovery_completed",
+        {"from_state": before["state"], "target_state": target_state, "notes": notes[:200]}, actor="owner")
     return {
-        "recovered": True,
+        "recovered": target_state not in scrooge_circuit_breaker.BLOCKED_EXECUTION_STATES,
         "state": target_state,
         "kill_switch_active": False,
         "sentinel_checks": len(posture.get("checks", [])),

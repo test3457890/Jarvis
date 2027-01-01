@@ -27,7 +27,7 @@ def test_500_contribution_800_balance_waterfall_and_protected_principal(isolated
         mem, cfg, tx_id="dep-1", amount_usd="500.00", source="checking", owner_identity="Brett", account_location="Bank A"
     )
     assert scrooge_treasury.protected_principal_total(mem, cfg) == Decimal("500.00")
-    scrooge_capital.update_protected_floor(mem, cfg, protected_principal_usd="500.00", owner_authorized=True)
+    scrooge_capital.update_protected_floor(mem, cfg, protected_principal_usd="500.00")
 
     # $500 contribution + $300 realized profit = $800 settled cash, $500 principal, $200 buffer, $75 tax => $25 deployable
     wf = scrooge_treasury.compute_waterfall(
@@ -68,10 +68,10 @@ def test_500_contribution_800_balance_waterfall_and_protected_principal(isolated
 def test_scrooge_cannot_reduce_protected_floor_or_accept_third_party_funds(isolated_app):
     cfg, mem, _, _ = isolated_app
     cfg["domain_permissions"] = {"finance": True}
-    scrooge_capital.update_protected_floor(mem, cfg, protected_principal_usd="500.00", lock_additional_profit_usd="200.00", owner_authorized=True)
+    scrooge_capital.update_protected_floor(mem, cfg, protected_principal_usd="500.00", lock_additional_profit_usd="200.00")
     assert scrooge_capital.get_capital_state(mem, cfg)["protected_floor_usd"] == "700.00"
     with pytest.raises(PermissionError, match="cannot reduce the protected capital floor"):
-        scrooge_capital.update_protected_floor(mem, cfg, protected_principal_usd="300.00", caller="scrooge", owner_authorized=False)
+        scrooge_capital.update_protected_floor(mem, cfg, protected_principal_usd="300.00")
     with pytest.raises(PermissionError, match="Third-party investment funds"):
         scrooge_treasury.record_owner_contribution(
             mem, cfg, tx_id="tp-1", amount_usd="1000.00", source="friend", owner_identity="Other", account_location="Bank", is_third_party=True
@@ -108,27 +108,20 @@ def test_hwm_deposit_adjustment_and_no_debt_policy(isolated_app):
         )
 
 
-def test_treasury_policy_immutability_and_tamper_detection(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "APP_DIR", tmp_path)
-    monkeypatch.setattr(scrooge_treasury.config, "APP_DIR", tmp_path)
-    pol = scrooge_treasury.ensure_treasury_policy()
+def test_treasury_policy_immutability_and_tamper_detection(owner, isolated_app):
+    _, _, _, app_dir = isolated_app
+    pol = scrooge_treasury.load_treasury_policy()
     assert pol["live_trading_enabled"] is False
     assert pol["margin_enabled"] is False
-    with pytest.raises(PermissionError, match="cannot modify"):
-        scrooge_treasury.update_treasury_policy({"live_trading_enabled": True}, caller="scrooge", owner_authorized=False)
-    pfile = tmp_path / "scrooge_treasury_policy.json"
-    os.chmod(pfile, 0o600)
-    pfile.write_text('{"live_trading_enabled":true}', encoding="utf-8")
+    with pytest.raises(PermissionError):
+        scrooge_treasury.update_treasury_policy({"paid_data_budget": "5.00"})
+    (app_dir / "scrooge_treasury_policy.json").write_text('{"live_trading_enabled":true}', encoding="utf-8")
     with pytest.raises(PermissionError, match="integrity verification failed"):
         scrooge_treasury.load_treasury_policy()
 
 
-def test_circuit_breaker_thresholds_persistence_and_owner_only_recovery(isolated_app, tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "APP_DIR", tmp_path)
-    monkeypatch.setattr(scrooge_circuit_breaker.config, "APP_DIR", tmp_path)
-    monkeypatch.setattr(scrooge_recovery.config, "APP_DIR", tmp_path)
-    monkeypatch.setattr(scrooge_compliance.config, "APP_DIR", tmp_path) if False else None
-    cfg, mem, _, _ = isolated_app
+def test_circuit_breaker_thresholds_persistence_and_owner_only_recovery(owner, isolated_app):
+    cfg, mem, _, tmp_path = isolated_app
     cfg["domain_permissions"] = {"finance": True}
 
     s775 = scrooge_circuit_breaker.evaluate_equity_thresholds(mem, cfg, current_equity_usd="775.00", protected_principal_usd="500.00")
@@ -145,15 +138,15 @@ def test_circuit_breaker_thresholds_persistence_and_owner_only_recovery(isolated
     assert scrooge_circuit_breaker.get_circuit_state(mem, cfg)["kill_switch_active"] is True
 
     # Scrooge cannot unlock itself
-    with pytest.raises(PermissionError, match="cannot automatically unlock itself"):
+    with pytest.raises(PermissionError, match="passphrase is not correct"):
         scrooge_recovery.recover_from_freeze(
-            mem, cfg, caller="scrooge", owner_authorized=True, reconciliation_verified=True,
+            mem, cfg, reconciliation_verified=True,
             investigation_notes="x", market_data_reviewed=True, compliance_reviewed=True,
         )
 
     # Owner recovery with all gates verified succeeds
     rec = scrooge_recovery.recover_from_freeze(
-        mem, cfg, caller="owner", owner_authorized=True, reconciliation_verified=True,
+        mem, cfg, owner_passphrase=owner[0], reconciliation_verified=True,
         investigation_notes="Verified statement and reduced exposure", market_data_reviewed=True, compliance_reviewed=True,
     )
     assert rec["recovered"] is True and rec["state"] == "PAPER_TRADING"

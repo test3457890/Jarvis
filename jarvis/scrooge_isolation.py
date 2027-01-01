@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import secure
+from . import owner_auth, secure
 
 ISOLATED_FINANCIAL_CATEGORIES = frozenset({
     "personal_finance",
@@ -32,7 +32,7 @@ def validate_category_transfer(
     *,
     source_category: str,
     target_category: str,
-    owner_authorized: bool = False,
+    owner_passphrase: str = "",
 ) -> dict[str, Any]:
     """Prevent unauthorized movement of funds or records between isolated categories."""
     src = str(source_category or "").strip().lower()
@@ -47,6 +47,5 @@ def validate_category_transfer(
     if src == "protected_principal" and dst != "protected_principal":
         secure.audit("scrooge_principal_transfer_blocked", {"src": src, "dst": dst})
         raise PermissionError("Blocked: protected_principal cannot be moved into risk-bearing or expense categories.")
-    if not owner_authorized:
-        raise PermissionError("Cross-category financial record movement requires explicit owner authorization.")
+    owner_auth.require_owner(owner_passphrase, "scrooge_category_transfer")
     return {"allowed": True, "source_category": src, "target_category": dst}

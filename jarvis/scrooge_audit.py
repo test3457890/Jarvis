@@ -8,7 +8,7 @@ import secrets
 from pathlib import Path
 from typing import Any
 
-from . import config, recovery, secure
+from . import config, owner_auth, recovery, secure
 
 GENESIS_HASH = "0" * 64
 
@@ -44,7 +44,9 @@ def record_audit(mem, event_type: str, detail: dict[str, Any], *, actor: str = "
     """Append a tamper-evident hash-chained Scrooge audit entry and mirror to secure.audit."""
     init_db(mem)
     ts = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    detail_json = json.dumps(detail or {}, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    # Shortened before hashing, so that the saved text always matches its hash.
+    detail_json = json.dumps(detail or {}, sort_keys=True, separators=(",", ":"), ensure_ascii=True)[:2000]
+    event_type, actor = event_type[:80], actor[:60]
     with mem._lock, mem.db:
         last = mem.db.execute("SELECT entry_hash FROM scrooge_audit ORDER BY seq DESC LIMIT 1").fetchone()
         prev_hash = last[0] if last else GENESIS_HASH
@@ -52,7 +54,7 @@ def record_audit(mem, event_type: str, detail: dict[str, Any], *, actor: str = "
         entry_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()
         mem.db.execute(
             "INSERT INTO scrooge_audit (ts, event_type, actor, detail_json, prev_hash, entry_hash) VALUES (?,?,?,?,?,?)",
-            (ts, event_type[:80], actor[:60], detail_json[:2000], prev_hash, entry_hash),
+            (ts, event_type, actor, detail_json, prev_hash, entry_hash),
         )
     secure.audit(f"scrooge_{event_type}", detail)
     return {"ts": ts, "event_type": event_type, "entry_hash": entry_hash}
@@ -102,13 +104,14 @@ def create_checkpoint(mem, label: str = "manual") -> dict[str, Any]:
     return {"id": cid, "label": label, "backup_name": backup_name, "created_at": now}
 
 
-def rollback_checkpoint(mem, backup_name: str) -> dict[str, Any]:
-    """Restore memory.db from a verified local backup checkpoint."""
+def rollback_checkpoint(mem, backup_name: str, *, owner_passphrase: str = "") -> dict[str, Any]:
+    """Restore memory.db from a verified local backup checkpoint, as the owner."""
     backup_path = config.APP_DIR / "backups" / Path(backup_name).name
     if not backup_path.exists():
         raise FileNotFoundError(f"Backup checkpoint not found: {backup_path.name}")
+    owner_auth.require_owner(owner_passphrase, "scrooge_rollback")
     recovery.restore(mem, backup_path.name)
-    record_audit(mem, "checkpoint_restored", {"backup": backup_path.name})
+    record_audit(mem, "checkpoint_restored", {"backup": backup_path.name}, actor="owner")
     return {"restored": True, "backup_name": backup_path.name}
 
 

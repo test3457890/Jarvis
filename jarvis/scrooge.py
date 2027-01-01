@@ -629,6 +629,11 @@ def activate_scrooge_lockdown(mem, cfg: dict[str, Any]) -> dict[str, Any]:
     return {"lockdown": True, "scrooge_mode": "lockdown", "revoked_approvals": revoked, "circuit_breaker": cb}
 
 
+# Money that comes in is not spending. Every other amount counts against the owner's spending limits.
+INCOMING_ACTIONS = frozenset({"accept_contract", "submit_deliverable"})
+SPENDING_CATEGORY = {"purchase_software": "software_subscription", "enable_integration": "external_api"}
+
+
 def execute_supervised_workflow(
     mem,
     cfg: dict[str, Any],
@@ -648,11 +653,19 @@ def execute_supervised_workflow(
     from . import (
         scrooge_approvals,
         scrooge_audit,
+        scrooge_business,
+        scrooge_circuit_breaker,
         scrooge_compliance,
         scrooge_fraud,
         scrooge_risk,
+        scrooge_treasury,
         sentinel,
     )
+    scrooge_circuit_breaker.require_not_frozen(mem, cfg)
+    scrooge_treasury.load_treasury_policy()
+    amount = Decimal(str(financial_amount or 0))
+    if not amount.is_finite() or amount < 0:
+        raise ValueError("financial_amount must be zero or more.")
     scrooge_risk.check_mode_permission(cfg, requires_network=True, requires_external_action=True)
     inj = scrooge_risk.scan_untrusted_text(action_description, source=platform)
     fraud = scrooge_fraud.scan_opportunity_fraud(action_description)
@@ -676,17 +689,29 @@ def execute_supervised_workflow(
     posture = sentinel.audit_posture(cfg)
     if posture.get("lockdown"):
         raise PermissionError("Blocked by Sentinel: Lockdown is active.")
-    consumed = scrooge_approvals.consume_approval(
-        mem,
-        cfg,
-        approval_id,
-        action_type=action_type,
-        recipient=recipient,
-        platform=platform,
-        financial_amount=financial_amount,
-        data_shared=data_shared,
-        payload=payload,
-    )
+    reservation = None
+    if amount > 0 and action_type not in INCOMING_ACTIONS:
+        reservation = scrooge_business.reserve_spending(
+            mem, cfg, category=SPENDING_CATEGORY.get(action_type, "marketplace_fee"), amount_usd=amount,
+            purpose=f"{action_type} on {platform}", approval_id=approval_id)
+    try:
+        consumed = scrooge_approvals.consume_approval(
+            mem,
+            cfg,
+            approval_id,
+            action_type=action_type,
+            recipient=recipient,
+            platform=platform,
+            financial_amount=financial_amount,
+            data_shared=data_shared,
+            payload=payload,
+        )
+    except (PermissionError, ValueError):
+        if reservation:
+            scrooge_business.release_spending(mem, cfg, reservation["id"])
+        raise
+    if reservation:
+        scrooge_business.settle_spending(mem, cfg, reservation["id"], amount)
     scrooge_audit.record_audit(
         mem,
         "workflow_executed",
@@ -694,6 +719,8 @@ def execute_supervised_workflow(
     )
     return {
         "executed": True,
+        "simulated": True,
+        "spending_id": reservation["id"] if reservation else "",
         "approval_id": consumed["id"],
         "action_type": action_type,
         "platform": platform,
@@ -707,6 +734,7 @@ def dashboard_state(mem, cfg: dict[str, Any]) -> dict[str, Any]:
     domains.check_domain_access(cfg, "finance", write=False)
     init_db(mem)
     from . import (
+        owner_auth,
         scrooge_accounting,
         scrooge_approvals,
         scrooge_audit,
@@ -725,8 +753,14 @@ def dashboard_state(mem, cfg: dict[str, Any]) -> dict[str, Any]:
         scrooge_scout,
         scrooge_treasury,
     )
-    policy = scrooge_compliance.ensure_policy_file()
-    treasury_policy = scrooge_treasury.ensure_treasury_policy()
+    # A refused policy blocks actions. The dashboard still opens, so that the owner can see why and repair it.
+    policies, problems = {}, []
+    for name, load in (("compliance", scrooge_compliance.load_verified_policy), ("treasury", scrooge_treasury.load_treasury_policy)):
+        try:
+            policies[name] = load()
+        except PermissionError as error:
+            policies[name] = {}
+            problems.append(str(error))
     acc = scrooge_accounting.accounting_summary(mem, cfg)
     approvals = scrooge_approvals.list_approvals(mem)
     pending_approvals = [a for a in approvals if a["status"] == "pending"]
@@ -737,7 +771,9 @@ def dashboard_state(mem, cfg: dict[str, Any]) -> dict[str, Any]:
         "mode": scrooge_risk.current_mode(cfg),
         "lockdown": bool(cfg.get("lockdown")),
         "real_money_execution": False,
-        "policy_version": policy.get("version"),
+        "policy_version": policies["compliance"].get("version"),
+        "policy_problems": problems,
+        "owner": owner_auth.status(),
         "readiness": scrooge_readiness.assess_readiness(mem, cfg),
         "accounting": acc,
         "cashflow": cashflow_summary(mem, cfg),
@@ -753,13 +789,14 @@ def dashboard_state(mem, cfg: dict[str, Any]) -> dict[str, Any]:
         "creative_staged": scrooge_creative.list_staged_assets(mem, cfg),
         "projects": scrooge_business.list_projects(mem, cfg),
         "spending_limits": scrooge_business.get_spending_limits(mem, cfg),
+        "spending": scrooge_business.list_spending(mem, cfg, limit=20),
         "market_allowlist": scrooge_markets.list_market_allowlist(mem, cfg),
         "pending_approvals": pending_approvals,
         "scam_warnings_count": len(scam_warnings),
         "audit_chain": scrooge_audit.verify_audit_chain(mem),
         "recent_audit": scrooge_audit.list_audit(mem, limit=20),
         "treasury_guard": {
-            "policy": treasury_policy,
+            "policy": policies["treasury"],
             "protected_principal_usd": str(scrooge_treasury.protected_principal_total(mem, cfg)),
             "capital_state": scrooge_capital.get_capital_state(mem, cfg),
             "circuit_breaker": scrooge_circuit_breaker.get_circuit_state(mem, cfg),

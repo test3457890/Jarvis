@@ -3,13 +3,13 @@
 ## 1. User Guide
 
 - **Using Scrooge**: Open **Money Mode — Scrooge 2.0** (`#scrooge-panel`) in the JARVIS HUD and click **Enable Finance Mode**. Use **Simple Overview** for summary status or **Advanced View** for actions.
-- **Configuring Financial Safeguards**: Treasury policy (`scrooge_treasury_policy.json`) and compliance policy (`scrooge_policy.json`) are SHA-256 verified and read-only (`0o444`). Only the owner-controlled update functions (`owner_authorized=True`, `caller="owner"`) can adjust limits or buffers.
+- **Configuring Financial Safeguards**: The built-in treasury and compliance policies apply until the owner signs a change. In Money Mode, open Advanced View, choose an owner action, and enter the owner passphrase. Live trading, borrowing, and automatic transfers cannot be turned on by any policy.
 - **Creating Simulated Accounts**: Select `create_portfolio` in Advanced View (paper-only; never stores real money).
 - **Reviewing Business Opportunities & Contracts**: Use `ingest_opportunity`, `record_scout_opportunity`, and `review_contract`. All external text is scanned for prompt injection and fraud before scoring.
 - **Importing Financial Records Safely**: Use `import_budget_csv` (SHA-256 batch deduplication blocks duplicate re-imports; `memory.redact` strips PII/card/SSN patterns; CSV formula prefixes are neutralized on export).
 - **Running the 30-Day Simulation**: Select `run_30_day_simulation` to run the accelerated 30-day stress test, or `scrooge_sim30.start_realtime_trial(mem, cfg, owner_authorized=True)` for an optional real-time 30-day paper trial.
 - **Readiness Levels (0–5)**: Select `assess_readiness`. Level 0 = Disabled, Level 1 = Local bookkeeping, Level 2 = Verified research, Level 3 = Assisted production/simulation, Level 4 = Validated treasury & risk simulation, Level 5 = Independently reviewed & owner-supervised (requires owner authorization; never grants live trading).
-- **Financial Lockdown & Recovery**: Click **Stop & Lockdown** or **Financial Kill Switch** to immediately freeze operations and revoke pending approvals. Recovery requires `scrooge_recovery.recover_from_freeze` with verified reconciliation, investigation notes, Sentinel check, market data review, compliance review, and `owner_authorized=True`.
+- **Financial Lockdown & Recovery**: Click **Stop & Lockdown** or **Financial Kill Switch** to freeze operations and withdraw open approvals. Only Financial Recovery with the owner passphrase ends a freeze. See [Owner control](Scrooge%20Treasury%20Guard.md#6-owner-control).
 
 ## 2. Complete Phase 1–3 Evidence-Based Audit
 
@@ -23,7 +23,7 @@
 | P2-AUD | Hash-Chained Audit & Rollback | Implemented and tested | `jarvis/scrooge_audit.py` | `record_audit`, `create_checkpoint`, `rollback_checkpoint` | `test_scrooge_2_0.py` | None |
 | P2-ACC | Decimal Accounting & Dedup | Implemented and tested | `jarvis/scrooge_accounting.py` | `record_entry`, `accounting_summary` | `test_scrooge_2_0.py` | Local SQLite only |
 | P2-TAX | Tax Obligation & Reserve Est. | Implemented and tested | `jarvis/scrooge_tax.py` | `estimate_tax_reserve`, `file_tax_return` (blocked) | `test_scrooge_2_0.py` | Auto-filing/paying disabled by policy |
-| P2-BUS | Zero-Default Spending & Break-Even | Implemented and tested | `jarvis/scrooge_business.py` | `check_spending_allowed`, `break_even_analysis` | `test_scrooge_2_0.py` | Owner must raise $0.00 limits explicitly |
+| P2-BUS | Zero-Default Spending & Break-Even | Implemented and tested | `jarvis/scrooge_business.py` | `reserve_spending`, `settle_spending`, `break_even_analysis` | `test_scrooge_owner_controls.py` | Owner must raise $0.00 limits explicitly |
 | P2-MKT | Market Allowlist & Paper-Only | Implemented and tested | `jarvis/scrooge_markets.py` | `check_market_eligibility`, `place_live_brokerage_order` (blocked) | `test_scrooge_2_0.py` | Live trading disabled by policy |
 | P2-OPP | Opportunity Scoring & Bug Bounty | Implemented and tested | `jarvis/scrooge_opportunities.py` | `score_opportunity`, `validate_bug_bounty_scope` | `test_scrooge_2_0.py` | None |
 | P2-FRL | Candidate Freelance Ingestion | Implemented and tested | `jarvis/scrooge_freelance.py` | `ingest_opportunity`, `list_platforms` | `test_scrooge_2_0.py` | Candidate platforms unverified until owner ToS check |
@@ -35,7 +35,7 @@
 | TG-MI | Market Intel & Stress Sim | Implemented and tested | `jarvis/scrooge_market_intel.py` | `validate_market_observation`, `run_stress_simulation` | `test_scrooge_treasury_guard.py` | Live paid feeds disabled ($0 budget) |
 | TG-IV | Intel Verification & Syndication Dedup | Implemented and tested | `jarvis/scrooge_intel_verify.py` | `verify_financial_claim`, `validate_external_research_url` | `test_scrooge_treasury_guard.py` | None |
 | TG-REC | Statement Reconciliation | Implemented and tested | `jarvis/scrooge_reconciliation.py` | `reconcile_statement` | `test_scrooge_treasury_guard.py` | Requires owner-supplied/read-only statements |
-| TG-RCV | Owner-Only Financial Recovery | Implemented and tested | `jarvis/scrooge_recovery.py` | `recover_from_freeze` | `test_scrooge_treasury_guard.py` | Requires owner authorization |
+| TG-RCV | Owner-Only Financial Recovery | Implemented and tested | `jarvis/scrooge_recovery.py` | `recover_from_freeze` | `test_scrooge_owner_controls.py` | Requires the owner passphrase |
 | P3-FIX | Legacy `scrooge.py` Precision/Val/DD | Implemented and tested | `jarvis/scrooge.py` | `import_budget_csv`, `portfolio_summary`, `portfolio_analytics` | `test_scrooge_phase3.py` | None |
 | P3-SCT | Scrooge Scout | Implemented and tested | `jarvis/scrooge_scout.py` | `record_scout_opportunity`, `auto_apply_opportunity` (blocked) | `test_scrooge_phase3.py` | Auto-apply disabled by policy |
 | P3-SAV | Scrooge Savings | Implemented and tested | `jarvis/scrooge_savings.py` | `analyze_savings`, `auto_cancel_subscription` (blocked) | `test_scrooge_phase3.py` | Auto-cancel disabled by policy |

@@ -3,21 +3,16 @@
 Deterministic policy enforcement:
 - Authoritative sources (OFAC, SEC, FINRA, CFTC, IRS, FTC, BIS, FinCEN, ESMA) with freshness checks.
 - Sanctions screening considering entities, jurisdictions, ownership, and transaction restrictions.
-- Policy file integrity verification (SHA-256), version tracking, and owner-only modification lock.
+- The policy is the built-in default or one that the owner signed. See `scrooge_policy`.
 - Scrooge AI agents cannot modify compliance policies or override deterministic denials.
 """
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
-import json
-import os
 import re
-import stat
-from pathlib import Path
 from typing import Any
 
-from . import config, secure
+from . import scrooge_policy, secure
 
 POLICY_VERSION = "2.0.0"
 
@@ -112,98 +107,50 @@ class ComplianceBlockedError(PermissionError):
     """Raised when deterministic compliance enforcement blocks an action."""
 
 
-def _policy_path() -> Path:
-    return config.APP_DIR / "scrooge_policy.json"
+POLICY_NAME = "scrooge_policy"
 
-
-def _policy_sig_path() -> Path:
-    return config.APP_DIR / "scrooge_policy.sha256"
-
-
-def _canonical_json(obj: Any) -> str:
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-
-
-def _policy_hash(policy: dict[str, Any]) -> str:
-    return hashlib.sha256(_canonical_json(policy).encode("utf-8")).hexdigest()
-
-
-def ensure_policy_file() -> dict[str, Any]:
-    """Ensure the owner-controlled policy file exists and passes integrity verification."""
-    path = _policy_path()
-    sig_path = _policy_sig_path()
-    if not path.exists():
-        config.APP_DIR.mkdir(parents=True, exist_ok=True)
-        payload = _canonical_json(DEFAULT_POLICY)
-        path.write_text(payload, encoding="utf-8")
-        sig_path.write_text(_policy_hash(DEFAULT_POLICY), encoding="utf-8")
-        if os.name == "posix":
-            try:
-                os.chmod(path, stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
-                os.chmod(sig_path, stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
-            except OSError:
-                pass
-        return dict(DEFAULT_POLICY)
-    return load_verified_policy()
+# Part of the code. No settings file can change these, even one that the owner signed.
+FIXED_RULES: dict[str, Any] = {
+    "version": POLICY_VERSION,
+    "deny_by_default": True,
+    "real_money_execution": False,
+    "bank_transfers": False,
+    "auto_publish": False,
+    "auto_submit": False,
+    "require_owner_approval": True,
+}
 
 
 def load_verified_policy() -> dict[str, Any]:
-    """Load compliance policy and verify SHA-256 integrity. Fails closed on tampering."""
-    path = _policy_path()
-    sig_path = _policy_sig_path()
-    if not path.exists() or not sig_path.exists():
-        return ensure_policy_file()
+    """Return the built-in default or the policy that the owner signed. Anything else is refused."""
     try:
-        raw = path.read_text(encoding="utf-8")
-        policy = json.loads(raw)
-        expected_sig = sig_path.read_text(encoding="utf-8").strip()
-    except (OSError, ValueError) as exc:
-        raise ComplianceBlockedError(f"Compliance policy unreadable; failing closed: {exc}") from exc
-    if not isinstance(policy, dict) or _policy_hash(policy) != expected_sig:
-        secure.audit("scrooge_policy_tamper_detected", {"path": str(path)})
-        raise ComplianceBlockedError(
-            "Compliance policy integrity check failed (hash mismatch). External actions blocked until owner restores policy."
-        )
+        policy = scrooge_policy.load(POLICY_NAME, DEFAULT_POLICY, FIXED_RULES)
+    except scrooge_policy.PolicyError as exc:
+        raise ComplianceBlockedError(str(exc)) from exc
+    missing = DEFAULT_SANCTIONED_JURISDICTIONS - {str(item) for item in policy["sanctioned_jurisdictions"]}
+    if missing:
+        raise ComplianceBlockedError(f"The compliance policy drops built-in sanctions: {', '.join(sorted(missing))}.")
+    if not 0 <= policy["blocked_ownership_pct"] <= 50:
+        raise ComplianceBlockedError("The compliance policy weakens the 50 percent ownership rule.")
     return policy
 
 
-def update_compliance_policy(
-    updates: dict[str, Any],
-    *,
-    caller: str = "scrooge",
-    owner_authorized: bool = False,
-) -> dict[str, Any]:
-    """Owner-only policy update. Scrooge/AI callers are strictly denied."""
-    if caller.lower() in ("scrooge", "ai", "agent", "llm", "model") or not owner_authorized:
-        secure.audit("scrooge_policy_modify_blocked", {"caller": caller, "owner_authorized": owner_authorized})
-        raise ComplianceBlockedError(
-            "Scrooge and AI models are prohibited from modifying compliance policies. "
-            "Use the separate owner-controlled policy process."
-        )
-    current = load_verified_policy()
-    merged = {**current, **updates}
-    # Hard invariants cannot be weakened even in updates
-    merged["deny_by_default"] = True
-    merged["real_money_execution"] = False
-    merged["bank_transfers"] = False
-    path = _policy_path()
-    sig_path = _policy_sig_path()
-    for p in (path, sig_path):
-        if p.exists() and os.name == "posix":
-            try:
-                os.chmod(p, stat.S_IWUSR | stat.S_IRUSR)
-            except OSError:
-                pass
-    path.write_text(_canonical_json(merged), encoding="utf-8")
-    sig_path.write_text(_policy_hash(merged), encoding="utf-8")
-    if os.name == "posix":
-        try:
-            os.chmod(path, stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
-            os.chmod(sig_path, stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
-        except OSError:
-            pass
-    secure.audit("scrooge_policy_updated", {"version": merged.get("version")})
-    return merged
+def update_compliance_policy(updates: dict[str, Any], *, owner_passphrase: str = "") -> dict[str, Any]:
+    """Change the compliance policy as the owner."""
+    jurisdictions = (updates or {}).get("sanctioned_jurisdictions")
+    if jurisdictions is not None and not DEFAULT_SANCTIONED_JURISDICTIONS <= set(map(str, jurisdictions)):
+        raise ValueError("The built-in sanctioned jurisdictions cannot be removed.")
+    share = (updates or {}).get("blocked_ownership_pct", 50.0)
+    if type(share) is not float or not 0 <= share <= 50:
+        raise ValueError("blocked_ownership_pct must be a number from 0.0 to 50.0.")
+    try:
+        return scrooge_policy.update(POLICY_NAME, DEFAULT_POLICY, FIXED_RULES, updates, owner_passphrase)
+    except scrooge_policy.PolicyError as exc:
+        raise ComplianceBlockedError(str(exc)) from exc
+
+
+def reset_compliance_policy(*, owner_passphrase: str = "") -> dict[str, Any]:
+    return scrooge_policy.reset(POLICY_NAME, DEFAULT_POLICY, owner_passphrase)
 
 
 def init_db(mem) -> None:

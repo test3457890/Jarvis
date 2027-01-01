@@ -29,6 +29,15 @@ def init_db(mem) -> None:
         mem.db.commit()
 
 
+def unresolved_accounts(mem) -> list[str]:
+    """Accounts whose newest reconciliation did not match."""
+    init_db(mem)
+    with mem._lock:
+        rows = mem.db.execute("SELECT account_id, matched FROM scrooge_reconciliations ORDER BY rowid").fetchall()
+    newest = {account: matched for account, matched in rows}
+    return sorted(account for account, matched in newest.items() if not matched)
+
+
 def reconcile_statement(
     mem,
     cfg: dict[str, Any],

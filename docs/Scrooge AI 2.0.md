@@ -31,18 +31,18 @@ Comprehensive local-first income generation, investment intelligence, business o
 
 ## 3. Compliance, Threat Model & Approval Workflow
 
-1. Scrooge cannot modify `scrooge_policy.json` (protected by SHA-256 integrity verification and read-only OS permissions).
+1. Scrooge cannot modify `scrooge_policy.json`. Without a file, the built-in policy applies. Any other policy needs the owner's signature. See [Owner control](Scrooge%20Treasury%20Guard.md#6-owner-control).
 2. External websites, listings, client messages, and downloaded files are treated as untrusted inputs and scanned for prompt injection and fraud indicators.
 3. Sanctions screening checks entity identity, jurisdiction, beneficial ownership (OFAC 50% rule), and transaction restrictions; any match or uncertainty triggers a hold and human review.
 4. Expired, missing, or contradictory compliance records block affected external actions.
-5. Approvals bind to an exact SHA-256 `action_hash` (action type, recipient, platform, amount, data shared, payload) and expire automatically. Blanket approvals are rejected.
+5. Approvals bind to an exact SHA-256 `action_hash` (action type, recipient, platform, amount, data shared, payload) and expire automatically. Blanket approvals are rejected. The complete action is stored and shown, including risks and payload. Approving needs the owner passphrase.
 
 ## 4. Approved Market Policy & Financial Permissions
 
 - **Read-only financial domain**: Live brokerage order placement, bank transfers, automatic purchases, automatic withdrawals, automatic subscription enrollment, and automatic tax filing/payments are **disabled and prohibited**.
 - **Markets**: US equities, US Treasuries, eligible US corporate bonds, non-leveraged ETFs, and mutual funds are eligible for **research and paper-trading simulation** by default. European and other foreign markets require individual owner approval. Unknown markets/jurisdictions are denied by default.
 - **Disabled instruments**: Margin, leverage, short selling, options, futures, and cryptocurrency trading are disabled by default.
-- **Spending controls**: All external spending limits (`daily`, `monthly`, `per_project`, `software_subscription`, `external_api`, `advertising`, `cloud_computing`, `marketplace_fee`) default to `$0.00`.
+- **Spending controls**: All external spending limits (`daily`, `monthly`, `per_project`, `software_subscription`, `external_api`, `advertising`, `cloud_computing`, `marketplace_fee`) default to `$0.00`. Spending adds up per day, month, category, and project, and is reserved before use.
 
 ## 5. Accounting, Tax & Opportunity Scoring
 

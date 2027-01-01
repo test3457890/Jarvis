@@ -2,6 +2,8 @@
 
 ## 2.0.0-rc2 (Development prerelease)
 
+- Unreleased (2027-01-01): Scrooge owner control. Approvals, spending limits, financial recovery, and policy changes need an owner passphrase that is set in a terminal. Spending adds up per day, month, category, and project, with atomic reservations. Freezes last until the owner ends them, also after restoring a backup. Policies need the owner's signature. Approvals show the complete action. The 30-day simulation no longer writes into real records. Everything stays local and simulated.
+
 - Unreleased (2026-12-28): manually staged cross-assistant evidence candidates, separate owner review, exact per-scope deduplication with origin labels, explicit revocation and stale-index blocking through the existing local knowledge index. No provider memory APIs, automatic conversation imports, cloud transfer or model training. See docs/CollectiveMemory.md.
 
 - Unreleased (2026-12-28): deterministic reference route plans, opt-in global revision notice publishing to a local desktop-sync folder, protected assistant fast-path guards and offline non-clinical wellness/health preparation cards via CLI and loopback HUD. No cloud account, external dispatcher, medical record or live financial integration added. See docs/ReferenceRouting.md.

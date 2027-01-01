@@ -61,7 +61,11 @@
   #setup-form label { display:grid; gap:6px; min-width:0; }
   #setup-form input[type=number] { width:100%; min-width:0; max-width:100%; box-sizing:border-box; }
   #setup-panel button, #sentinel-panel button, #connections-panel button, #knowledge button { max-width:100%; white-space:normal; }
-  #feed-sub-form, #mcp-add-form, #project-form { display:grid; gap:6px; min-width:0; padding:8px 0; }
+  #feed-sub-form, .scrooge-approval { border:1px solid var(--line, #5a6472); border-radius:6px; padding:12px; margin:8px 0; }
+  .scrooge-approval dl { display:grid; grid-template-columns:minmax(6rem,auto) 1fr; gap:4px 12px; margin:8px 0; }
+  .scrooge-approval button { margin:8px 8px 0 0; }
+  .scrooge-approval dd { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+  #mcp-add-form, #project-form { display:grid; gap:6px; min-width:0; padding:8px 0; }
   #feed-sub-form input, #mcp-add-form input, #project-form input, #conv-search-input, #workflow-filter { width:100%; min-width:0; max-width:100%; box-sizing:border-box; }
   #setup-folders { min-width:0; width:100%; box-sizing:border-box; padding:8px; font:inherit;
     color:var(--text); background:var(--panel); border:1px solid var(--line2); }
@@ -638,6 +642,12 @@
         </select></label>
         <button id="scrooge-mode-save" type="button">Set Mode</button>
       </div>
+      <section aria-labelledby="scrooge-approvals-title">
+        <h4 id="scrooge-approvals-title">Actions waiting for your decision</h4>
+        <p class="hint">Each action is shown in full. Approving needs your owner passphrase. Anything you approve is used once.</p>
+        <p id="scrooge-approvals-status" class="hint" role="status" aria-live="polite">Refresh the dashboard to load them.</p>
+        <div id="scrooge-approvals"></div>
+      </section>
       <pre id="finance-summary" role="status" aria-live="polite"></pre>
       <div id="scrooge-advanced-section" hidden>
         <form id="finance-ledger"><label>Type <select name="kind"><option>income</option><option>expense</option></select></label>
@@ -656,8 +666,19 @@
           <option value="assess_readiness">Assess readiness level</option><option value="run_30_day_simulation">Run 30-day simulation</option>
           <option value="list_skill_services">List skill services</option><option value="recommend_surplus_allocation">Surplus allocation</option>
           <option value="create_checkpoint">Create recovery checkpoint</option>
+          <optgroup label="Owner only (needs the owner passphrase)">
+            <option value="set_spending_limit">Set a spending limit</option>
+            <option value="recover_from_freeze">Financial Recovery (end a freeze)</option>
+            <option value="rollback_checkpoint">Restore a recovery checkpoint</option>
+            <option value="record_owner_withdrawal">Record an owner withdrawal</option>
+            <option value="update_treasury_policy">Change the treasury policy</option>
+            <option value="reset_treasury_policy">Reset the treasury policy</option>
+            <option value="update_compliance_policy">Change the compliance policy</option>
+            <option value="reset_compliance_policy">Reset the compliance policy</option>
+          </optgroup>
         </select></label>
         <label>Parameters (JSON object) <textarea id="finance-args" rows="4">{}</textarea></label>
+        <label>Owner passphrase (only for owner actions) <input id="finance-passphrase" type="password" autocomplete="off"></label>
         <button id="finance-run" type="button">Run local action</button><pre id="finance-result" role="status" aria-live="polite"></pre>
       </div>
     </details>
@@ -3213,15 +3234,49 @@ document.querySelectorAll('[data-wellbeing]').forEach(button=>button.addEventLis
     $('wellbeing-result').textContent=result.text||result.error||'No response received.';
   }catch(e){$('wellbeing-result').textContent='Card unavailable: '+String(e);}
 }));
-async function refreshFinance(){ showLocalResult('finance-summary',await api('/api/scrooge')); }
+async function refreshFinance(){ const state=await api('/api/scrooge'); showLocalResult('finance-summary',state); showScroogeApprovals(state.dashboard); }
+// Hidden characters are written out, so that the text on screen is exactly what would be approved.
+function visibleText(text){ return String(text).replace(/[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu,c=>c==='\n'?c:'\\u{'+c.codePointAt(0).toString(16)+'}'); }
+function showScroogeApprovals(dashboard){
+  const list=$('scrooge-approvals'), waiting=(dashboard&&dashboard.pending_approvals)||[];
+  list.replaceChildren();
+  $('scrooge-approvals-status').textContent=!dashboard?'Finance Mode is off.':waiting.length?`${waiting.length} waiting.`:'Nothing is waiting.';
+  for(const item of waiting){
+    const card=document.createElement('article'), title=document.createElement('h5'), facts=document.createElement('dl');
+    card.className='scrooge-approval'; card.dataset.approval=item.id;
+    title.textContent=visibleText(item.action_type).replaceAll('_',' ');
+    const action=item.action||{};
+    for(const [name,value] of [['Recipient',action.recipient],['Platform',action.platform],['Amount (USD)',action.financial_amount],['Data shared',action.data_shared],['Risks',action.risks||'None stated'],['Details',JSON.stringify(action.payload,null,2)],['Expires',item.expires_at],['Request',item.id]]){
+      const term=document.createElement('dt'), detail=document.createElement('dd');
+      term.textContent=name; detail.textContent=item.complete||name==='Expires'||name==='Request'?visibleText(value):'Not available'; facts.append(term,detail);
+    }
+    const message=document.createElement('p'); message.setAttribute('role','status'); message.textContent=item.problem||'';
+    const label=document.createElement('label'), passphrase=document.createElement('input');
+    label.textContent='Owner passphrase '; passphrase.type='password'; passphrase.autocomplete='off'; label.append(passphrase);
+    const approve=document.createElement('button'), deny=document.createElement('button');
+    approve.type=deny.type='button'; approve.textContent='Approve this action once'; deny.textContent='Deny'; approve.disabled=!item.complete;
+    const decide=async yes=>{
+      const args={approval_id:item.id,approve:yes,action_hash:item.action_hash};
+      if(yes) args.owner_passphrase=passphrase.value;
+      passphrase.value='';
+      try{
+        const result=await api('/api/scrooge',{action:'decide_approval',args});
+        if(result.error){ message.textContent=result.error; return; }
+        await refreshFinance();
+      }catch(e){ message.textContent=String(e); }
+    };
+    approve.onclick=()=>decide(true); deny.onclick=()=>decide(false);
+    card.append(title,facts,label,approve,deny,message); list.append(card);
+  }
+}
 $('finance-refresh').onclick=refreshFinance;
 $('finance-enable').onclick=async()=>{showLocalResult('finance-result',await api('/api/scrooge',{action:'enable'})); await refreshFinance();};
 $('finance-disable').onclick=async()=>{await api('/api/scrooge',{action:'disable'}); await refreshFinance();};
 $('finance-ledger').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);showLocalResult('finance-result',await api('/api/scrooge',{action:'record_ledger_entry',args:{kind:f.get('kind'),amount:Number(f.get('amount')),category:f.get('category'),note:f.get('note'),recurring:f.has('recurring')}}));await refreshFinance();};
-const financeExamples={create_order:{name:'',quantity:1,unit_cost:0,sale_price:1},add_bill:{name:'',amount:1,due_day:1},create_goal:{name:'',target:100},create_portfolio:{name:'Paper portfolio',starting_cash:10000},simulate_trade:{portfolio_id:'',symbol:'',side:'BUY',qty:1,price:1},portfolio_analytics:{portfolio_id:''},export_ledger_csv:{},import_budget_csv:{text:'kind,amount,category,month\n'},backtest_sma_csv:{text:'date,close\n',short:5,long:20},accounting_summary:{},estimate_tax_reserve:{reserve_pct:'25.00'},break_even_analysis:{fixed_cost:'100.00',unit_revenue:'25.00',unit_variable_cost:'5.00'},check_market_eligibility:{market_code:'US_EQUITY',jurisdiction:'US',instrument_type:'equity'},treasury_waterfall:{settled_cash:'800.00',protected_principal:'500.00',safety_buffer:'200.00',tax_reserves:'75.00'},run_stress_simulation:{starting_capital_usd:'500.00',crash_shock_pct:20,slippage_bps:25,fee_per_trade_usd:'2.50'},performance_report:{period:'monthly'},analyze_savings:{},assess_readiness:{},run_30_day_simulation:{},list_skill_services:{},recommend_surplus_allocation:{settled_cash_usd:'800.00',protected_principal_usd:'500.00',safety_buffer_usd:'200.00',tax_reserves_usd:'75.00'},create_checkpoint:{label:'manual'}};
+const financeExamples={create_order:{name:'',quantity:1,unit_cost:0,sale_price:1},add_bill:{name:'',amount:1,due_day:1},create_goal:{name:'',target:100},create_portfolio:{name:'Paper portfolio',starting_cash:10000},simulate_trade:{portfolio_id:'',symbol:'',side:'BUY',qty:1,price:1},portfolio_analytics:{portfolio_id:''},export_ledger_csv:{},import_budget_csv:{text:'kind,amount,category,month\n'},backtest_sma_csv:{text:'date,close\n',short:5,long:20},accounting_summary:{},estimate_tax_reserve:{reserve_pct:'25.00'},break_even_analysis:{fixed_cost:'100.00',unit_revenue:'25.00',unit_variable_cost:'5.00'},check_market_eligibility:{market_code:'US_EQUITY',jurisdiction:'US',instrument_type:'equity'},treasury_waterfall:{settled_cash:'800.00',protected_principal:'500.00',safety_buffer:'200.00',tax_reserves:'75.00'},run_stress_simulation:{starting_capital_usd:'500.00',crash_shock_pct:20,slippage_bps:25,fee_per_trade_usd:'2.50'},performance_report:{period:'monthly'},analyze_savings:{},assess_readiness:{},run_30_day_simulation:{},list_skill_services:{},recommend_surplus_allocation:{settled_cash_usd:'800.00',protected_principal_usd:'500.00',safety_buffer_usd:'200.00',tax_reserves_usd:'75.00'},create_checkpoint:{label:'manual'},set_spending_limit:{category:'daily',limit_usd:'0.00'},recover_from_freeze:{reconciliation_verified:false,market_data_reviewed:false,compliance_reviewed:false,investigation_notes:'',target_state:'PAPER_TRADING'},rollback_checkpoint:{backup_name:''},record_owner_withdrawal:{tx_id:'',amount_usd:'0.00',destination:'',owner_identity:'owner',account_location:''},update_treasury_policy:{updates:{external_spending_budget:'0.00'}},reset_treasury_policy:{},update_compliance_policy:{updates:{max_compliance_age_days:30}},reset_compliance_policy:{}};
 $('finance-action').onchange=()=>{$('finance-args').value=JSON.stringify(financeExamples[$('finance-action').value]||{},null,2);};
 $('finance-action').onchange();
-$('finance-run').onclick=async()=>{try{showLocalResult('finance-result',await api('/api/scrooge',{action:$('finance-action').value,args:JSON.parse($('finance-args').value)}));await refreshFinance();}catch(e){$('finance-result').textContent=String(e);}};
+$('finance-run').onclick=async()=>{const passphrase=$('finance-passphrase').value;$('finance-passphrase').value='';try{const args=JSON.parse($('finance-args').value);if(passphrase)args.owner_passphrase=passphrase;showLocalResult('finance-result',await api('/api/scrooge',{action:$('finance-action').value,args}));await refreshFinance();}catch(e){$('finance-result').textContent=String(e);}};
 $('scrooge-mode-save').onclick=async()=>{try{showLocalResult('finance-result',await api('/api/scrooge',{action:'set_mode',args:{mode:$('scrooge-mode-select').value}}));await refreshFinance();}catch(e){$('finance-result').textContent=String(e);}};
 $('scrooge-lockdown').onclick=async()=>{try{showLocalResult('finance-result',await api('/api/scrooge',{action:'lockdown'}));await refreshFinance();}catch(e){$('finance-result').textContent=String(e);}};
 $('scrooge-kill-switch').onclick=async()=>{try{showLocalResult('finance-result',await api('/api/scrooge',{action:'financial_kill_switch',args:{reason:'Owner HUD kill switch'}}));await refreshFinance();}catch(e){$('finance-result').textContent=String(e);}};

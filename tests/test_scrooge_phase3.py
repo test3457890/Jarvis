@@ -124,8 +124,7 @@ def test_contracts_lab_skill_market_and_allocation(isolated_app):
     assert any(o["option"] == "Ad Campaign" and not o["feasible"] for o in alloc["options"])
 
 
-def test_isolation_payment_guard_performance_readiness_and_30day_sim(isolated_app, tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "APP_DIR", tmp_path)
+def test_isolation_payment_guard_performance_readiness_and_30day_sim(owner, isolated_app):
     cfg, mem, _, _ = isolated_app
     # Level 0 when disabled
     assert scrooge_readiness.assess_readiness(mem, cfg)["level"] == 0
@@ -134,7 +133,7 @@ def test_isolation_payment_guard_performance_readiness_and_30day_sim(isolated_ap
     with pytest.raises(PermissionError, match="isolated domain"):
         scrooge_isolation.validate_category_transfer(source_category="personal_finance", target_category="cap")
     with pytest.raises(PermissionError, match="protected_principal"):
-        scrooge_isolation.validate_category_transfer(source_category="protected_principal", target_category="freelance_income", owner_authorized=True)
+        scrooge_isolation.validate_category_transfer(source_category="protected_principal", target_category="freelance_income", owner_passphrase=owner[0])
 
     inv = scrooge_payment_guard.create_invoice(mem, cfg, client="Acme", platform="upwork", amount_usd="250.00", invoice_fingerprint="acme-001")
     assert inv["contributes_to_operating_funds"] is False
@@ -147,7 +146,7 @@ def test_isolation_payment_guard_performance_readiness_and_30day_sim(isolated_ap
     sim = scrooge_sim30.run_30_day_simulation(mem, cfg)
     assert sim["days_simulated"] == 30 and sim["protected_principal_preserved"] is True
 
-    r4 = scrooge_readiness.assess_readiness(mem, cfg, tests_passed=True)
+    r4 = scrooge_readiness.assess_readiness(mem, cfg, tests_passed=True, owner_passphrase=owner[0])
     assert r4["level"] == 4 and r4["real_money_trading_authority"] is False
-    r5 = scrooge_readiness.assess_readiness(mem, cfg, tests_passed=True, independent_review_passed=True, owner_authorized_level5=True)
+    r5 = scrooge_readiness.assess_readiness(mem, cfg, tests_passed=True, independent_review_passed=True, owner_passphrase=owner[0])
     assert r5["level"] == 5 and r5["real_money_trading_authority"] is False
