@@ -2654,10 +2654,13 @@ def main(argv=None):
             target = _Path(argv[2] if len(argv) > 2 else ".").resolve()
             report = github_privacy.scan_workspace_privacy(target, scan_history_commits=0)
             if report["staged_commit_blocked"]:
-                print(f"[SENTINEL BLOCKED] {report['finding_count']} sensitive finding(s) detected in staged changes.")
+                print(f"[SENTINEL BLOCKED] {report['staged_finding_count']} sensitive finding(s) detected in staged changes.")
                 for f in report["findings"]:
                     if f["scope"] == "staged_changes":
                         print(f"  - {f['category']} ({f['severity']}) in {f['location']}:{f['line']} [fp:{f['fingerprint']}]")
+                return 1
+            if not report["is_git_repo"] or report["scan_errors"]:
+                print("[SENTINEL BLOCKED] The staged changes could not be read, so they were not checked.")
                 return 1
             print(f"[SENTINEL OK] No sensitive staged findings in {report['workspace']}.")
             return 0

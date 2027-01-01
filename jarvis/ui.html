@@ -2504,7 +2504,8 @@ $('sentinel-github-scan').onclick = async () => {
     if (r.error) throw new Error(r.error);
     $('sentinel-github-results').textContent =
       `Scanned ${r.scanned_files} file(s) in ${r.workspace}: ${r.finding_count} finding(s), staged blocked=${Boolean(r.staged_commit_blocked)}, ` +
-      `history findings=${r.history_findings_count || 0}. ${r.gitignore_warning || ''}`;
+      `history findings=${r.history_findings_count || 0}. ` +
+      ((r.scan_errors || []).length ? `Not checked because git could not answer: ${r.scan_errors.join(', ').replace(/_/g, ' ')}. ` : '') + (r.gitignore_warning || '');
   } catch (error) {
     $('sentinel-github-results').textContent = error.message || 'Could not run GitHub privacy scan.';
   }

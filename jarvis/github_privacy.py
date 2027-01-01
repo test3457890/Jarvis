@@ -226,13 +226,14 @@ def scan_workspace_privacy(
     scopes_checked.append("working_tree")
 
     staged_blocked = False
+    scan_errors: list[str] = []
     history_findings_count = 0
     if is_git:
         # 2. Staged diff (`git diff --cached`)
-        rc, staged_files_out = _run_git(root, ["diff", "--cached", "--name-only"])
+        rc, staged_files_out = _run_git(root, ["diff", "--cached", "--name-only", "--no-renames", "--no-ext-diff", "-z"])
         if rc == 0:
             scopes_checked.append("staged_changes")
-            for rel in [ln.strip() for ln in staged_files_out.splitlines() if ln.strip()]:
+            for rel in [name for name in staged_files_out.split("\0") if name]:
                 for cat, sev in _classify_filename(rel):
                     findings.append({
                         "scope": "staged_changes",
@@ -244,7 +245,13 @@ def scan_workspace_privacy(
                         "ai_bypass_allowed": False,
                     })
                     staged_blocked = True
-        rc_diff, staged_diff = _run_git(root, ["diff", "--cached", "--unified=0", "--no-color"])
+        else:
+            scan_errors.append("staged_file_list")
+        rc_diff, staged_diff = _run_git(
+            root, ["diff", "--cached", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv"], timeout=30,
+        )
+        if rc_diff != 0:
+            scan_errors.append("staged_diff")
         if rc_diff == 0 and staged_diff:
             added_lines = "\n".join(
                 ln[1:] for ln in staged_diff.splitlines()
@@ -256,12 +263,12 @@ def scan_workspace_privacy(
                 findings.extend(st_hits)
 
         # 3. Untracked files check (`git status --porcelain`)
-        rc_st, porcelain = _run_git(root, ["status", "--porcelain"])
+        rc_st, porcelain = _run_git(root, ["status", "--porcelain", "-z"])
         if rc_st == 0:
             scopes_checked.append("untracked_files")
-            for ln in porcelain.splitlines():
+            for ln in porcelain.split("\0"):
                 if ln.startswith("?? "):
-                    rel = ln[3:].strip()
+                    rel = ln[3:]
                     for cat, sev in _classify_filename(rel):
                         findings.append({
                             "scope": "untracked_files",
@@ -272,6 +279,8 @@ def scan_workspace_privacy(
                             "fingerprint": hashlib.sha256(f"untracked:{rel}".encode("utf-8")).hexdigest()[:12],
                             "ai_bypass_allowed": False,
                         })
+        else:
+            scan_errors.append("untracked_files")
 
         # 4. Bounded local Git history scan
         if scan_history_commits > 0:
@@ -291,6 +300,11 @@ def scan_workspace_privacy(
                         if hits:
                             history_findings_count += len(hits)
                             findings.extend(hits)
+            elif rc_log != 0 and _run_git(root, ["rev-parse", "--verify", "--quiet", "HEAD"])[0] == 0:
+                scan_errors.append("git_history")
+
+    # Staged findings come first so the length limit below can never hide them.
+    findings.sort(key=lambda f: f["scope"] != "staged_changes")
 
     # 5. `.gitignore` coverage assessment
     gi_path = root / ".gitignore"
@@ -323,6 +337,8 @@ def scan_workspace_privacy(
         "scanned_files": scanned_files,
         "finding_count": len(findings),
         "staged_commit_blocked": staged_blocked,
+        "staged_finding_count": sum(f["scope"] == "staged_changes" for f in findings),
+        "scan_errors": scan_errors,
         "history_findings_count": history_findings_count,
         "findings": findings[:200],
         "missing_gitignore_entries": missing_gitignore,

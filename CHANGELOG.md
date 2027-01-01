@@ -2,6 +2,8 @@
 
 ## 2.0.0-rc2 (Development prerelease)
 
+- Unreleased (2027-01-01): the staged-change privacy scan now blocks the commit when git cannot list or read the staged changes, handles accented file names, and always lists staged findings first. A monitoring check with no data source connected is reported as not checked, never as clean. A removal request can no longer be marked approved without the owner approval step.
+
 - Unreleased (2027-01-01): an owner passphrase now protects incident recovery, outside notification settings, and evidence. Run `python -m jarvis owner-setup` once. Lockdown can no longer be turned off during an incident. Outside notifications use fixed templates only, and provider error text is never kept. Saved credentials and vault files are written atomically, unreadable credentials are never replaced, and `python -m jarvis secrets-recover` restores the backup. Vault restores need a confirmed preview and can be undone. Notification recipients added before this version need no change on Windows; other systems must add them again.
 
 - Unreleased (2027-01-01): JARVIS Connect now requires an owner-confirmed live test for each recipient and voids it when the recipient or provider settings change, reserves paid spending atomically, never repeats a send with an unclear result, and cleans titles and bodies before storage, logs, results, or sending. Mocked providers only; no real message was sent.

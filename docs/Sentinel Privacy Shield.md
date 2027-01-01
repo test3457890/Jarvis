@@ -81,7 +81,7 @@ Every breach finding records: `source`, `source_verified`, `breach_date`, `affec
 ## 6. GitHub Privacy Protection & Hardening (`jarvis/github_privacy.py`)
 
 - **Local Workspace Privacy Scanner**: Runs strictly locally on owner-approved workspaces (zero external transmission). Inspects staged changes (`git diff --cached`), untracked files, working tree, and bounded local Git history (`git log -p`) for API keys, passwords, access tokens, private keys, PII, financial records, private configs (`.env`, `secrets.bin`, `*.pem`, `*.key`), sensitive screenshots, unredacted logs, database files, and backup archives.
-- **Optional Scanner Support & Pre-Commit Hook**: Detects locally installed `gitleaks`, `trufflehog`, or `detect-secrets` (never auto-downloaded). Provides an optional pre-commit hook (`python3 -m jarvis sentinel-shield scan-staged`) and strengthened `.gitignore` rules.
+- **Optional Scanner Support & Pre-Commit Hook**: Detects locally installed `gitleaks`, `trufflehog`, or `detect-secrets` (never auto-downloaded). Provides an optional pre-commit hook (`python3 -m jarvis sentinel-shield scan-staged`), which also blocks the commit when git cannot list or read the staged changes, and strengthened `.gitignore` rules.
 - **Important `.gitignore` Warning**: `.gitignore` never protects files already committed to Git history.
 - **No AI Secret Bypass**: `reject_ai_secret_approval()` guarantees an AI can never approve or suppress an exposed secret warning.
 - **14-Point GitHub Hardening Checklist**: Covers MFA, passkeys/hardware keys, least-privilege PATs, authorized apps, deploy keys, collaborators, branch protection, required reviews, security alerts/push protection, Dependabot, workflow permissions, signed releases, credential rotation, and commit email privacy.
@@ -174,4 +174,5 @@ Mandatory verification gates:
 - **Owner Passphrase Boundary**: The owner passphrase protects against the HUD, other web pages, AI output, and edited settings. A program that already runs as the same operating system user can replace JARVIS and its files, so it is outside this protection.
 - **Same-User Process Boundary**: Loopback HUD session keys protect against foreign web origins and revoked/expired sessions, not against another malicious process running as the same local OS user.
 - **Local Name Approval != Weight Attestation**: US open-weight model allowlist enforcement validates exact model identifiers locally and is not cryptographic weight attestation.
+- **No Breach Data Source Is Connected Yet**: A scheduled or manual check reports `not_connected`, never a clean result, until a reviewed source is added.
 - **No Continuous Offline Protection**: Scheduled monitoring cannot detect breaches or exposures while the computer is powered off, asleep, or offline.

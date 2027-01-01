@@ -1083,9 +1083,21 @@ class SentinelShield:
                 "continuous_protection_claim": False,
             }
 
+        if external_runner is None:
+            # Nothing was looked up, so this must never count as a clean result.
+            detail = "No breach data source is connected, so nothing was checked."
+            self._record_run(schedule_name, ts, "not_connected", detail, 0, is_missed=True, is_outage=False)
+            return {
+                "ok": False,
+                "schedule": schedule_name,
+                "status": "not_connected",
+                "detail": detail,
+                "continuous_protection_claim": False,
+            }
+
         findings_added = 0
         try:
-            items = external_runner() if external_runner is not None else []
+            items = external_runner()
             for item in items:
                 res = self.record_breach_finding(
                     source=item.get("source", "provider"),
@@ -1211,6 +1223,8 @@ class SentinelShield:
             coverage = "offline_paused"
         elif total_outages > 0 or overdue_schedules:
             coverage = "degraded"
+        elif last_success_ts is None:
+            coverage = "nothing_checked_yet"
         else:
             coverage = "active_when_online"
 
@@ -1328,6 +1342,8 @@ class SentinelShield:
         st = str(status or "").strip().lower()
         if st not in REMOVAL_STATUSES:
             raise ValueError(f"Invalid removal status: {st}")
+        if st == "approved_for_submission":
+            raise PermissionError("Approval needs the owner. Use the approval step instead.")
         rec = self.get_removal_request(request_id)
         if st == "submitted" and not rec["owner_approved"]:
             raise PermissionError("Cannot mark removal request submitted without prior owner approval.")

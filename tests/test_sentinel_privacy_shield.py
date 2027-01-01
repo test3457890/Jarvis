@@ -665,6 +665,93 @@ def test_github_privacy_scanner_blocks_staged_secrets_and_pii(tmp_path):
     assert wf_chk["status"] == "pass"
 
 
+def _staged_repo(tmp_path):
+    repo = tmp_path / "staged_repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    return repo
+
+
+def test_staged_scan_blocks_when_git_cannot_answer(tmp_path, capsys):
+    from jarvis.__main__ import main
+
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert main(["sentinel-shield", "scan-staged", str(plain)]) == 1
+    repo = _staged_repo(tmp_path)
+    (repo / "a.txt").write_text("hello\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    assert main(["sentinel-shield", "scan-staged", str(repo)]) == 0
+    (repo / ".git" / "index").write_bytes(b"broken")
+    capsys.readouterr()
+    assert main(["sentinel-shield", "scan-staged", str(repo)]) == 1
+    assert "not checked" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("failing", ["--name-only", "--unified=0"])
+def test_staged_scan_blocks_when_one_git_step_fails(tmp_path, monkeypatch, failing):
+    from jarvis.__main__ import main
+
+    repo = _staged_repo(tmp_path)
+    real = github_privacy._run_git
+    monkeypatch.setattr(
+        github_privacy, "_run_git", lambda root, args, timeout=10: (-1, "") if failing in args else real(root, args, timeout))
+    assert main(["sentinel-shield", "scan-staged", str(repo)]) == 1
+
+
+def test_staged_scan_reads_accented_and_spaced_names(tmp_path):
+    repo = _staged_repo(tmp_path)
+    for name in ("cl\u00e9 priv\u00e9e.pem", "my key.pem"):
+        (repo / name).write_text("x", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    (repo / "\u00e9t\u00e9.pem").write_text("x", encoding="utf-8")
+    scan = github_privacy.scan_workspace_privacy(repo, scan_history_commits=0)
+    assert scan["staged_commit_blocked"] is True
+    assert scan["staged_finding_count"] == 2
+    assert [f["location"] for f in scan["findings"] if f["scope"] == "untracked_files"] == ["\u00e9t\u00e9.pem"]
+
+
+def test_staged_findings_are_never_cut_off_by_other_findings(tmp_path):
+    repo = _staged_repo(tmp_path)
+    (repo / "staged.pem").write_text("x", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    for i in range(210):
+        (repo / f"a{i}.log").write_text("x", encoding="utf-8")
+    scan = github_privacy.scan_workspace_privacy(repo, scan_history_commits=0)
+    assert len(scan["findings"]) == 200
+    assert scan["findings"][0]["scope"] == "staged_changes"
+
+
+def test_check_without_a_data_source_is_never_reported_clean(tmp_path):
+    shield = sentinel_shield.SentinelShield(tmp_path / "s")
+    cfg = {"sentinel_monitoring_enabled": True, "allow_internet_tools": True}
+    health = {"cpu_percent": 5, "ram_percent": 20}
+    try:
+        res = shield.run_scheduled_check(cfg, "manual", health_snapshot=health)
+        assert res["ok"] is False and res["status"] == "not_connected"
+        cov = shield.monitoring_coverage_status(cfg)
+        assert cov["last_successful_check"] is None and cov["total_missed_checks"] == 1
+        assert cov["coverage"] == "nothing_checked_yet"
+        done = shield.run_scheduled_check(cfg, "manual", health_snapshot=health, external_runner=lambda: [])
+        assert done["ok"] is True
+        assert shield.monitoring_coverage_status(cfg)["last_successful_check"]
+    finally:
+        shield.close()
+
+
+def test_removal_approval_cannot_be_set_as_a_plain_status(tmp_path):
+    shield = sentinel_shield.SentinelShield(tmp_path / "s")
+    try:
+        rid = shield.create_removal_request(
+            workflow_type="data_broker_opt_out", target_site="example.test", subject_label="Alex Rivera",
+            procedure_summary="Use the official opt-out form.")["id"]
+        with pytest.raises(PermissionError, match="owner"):
+            shield.update_removal_status(rid, status="approved_for_submission")
+        assert shield.get_removal_request(rid)["status"] == "pending_owner_approval"
+    finally:
+        shield.close()
+
+
 # ---------------------------------------------------------------------------
 # 7. Independent Verification, Live Loopback Session Revocation & Core Rules
 # ---------------------------------------------------------------------------
