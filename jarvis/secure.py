@@ -123,6 +123,22 @@ _ACTIVITY_NAMES = {
     'worktree_removed': 'Isolated coding worktree removed',
     'memory_imported': 'Memories imported',
     'workflow_run': 'Local workflow run',
+    'sentinel_vault_initialized': 'Identity vault initialized',
+    'sentinel_vault_unlocked': 'Identity vault unlocked',
+    'sentinel_vault_locked': 'Identity vault locked',
+    'sentinel_vault_auto_locked': 'Identity vault auto-locked',
+    'sentinel_vault_ai_access_blocked': 'AI identity vault access blocked',
+    'sentinel_outbound_pii_blocked': 'Outbound sensitive PII blocked',
+    'sentinel_breach_recorded': 'Breach finding recorded',
+    'sentinel_injection_in_breach_blocked': 'Untrusted breach policy injection blocked',
+    'sentinel_github_privacy_scan': 'Local GitHub privacy scan run',
+    'sentinel_ai_secret_approval_blocked': 'AI secret-approval attempt blocked',
+    'sentinel_incident_state_changed': 'Sentinel incident state changed',
+    'sentinel_self_unlock_blocked': 'Sentinel self-unlock attempt blocked',
+    'sentinel_remote_defensive_action': 'Remote defensive action executed',
+    'sentinel_remote_replay_blocked': 'Replayed remote command blocked',
+    'sentinel_approval_replay_blocked': 'Replayed approval rejected',
+    'sentinel_session_revoked': 'JARVIS session invalidated',
 }
 
 
@@ -218,7 +234,12 @@ _SECRET_PATTERNS = re.compile(
     r"\bnvapi-[A-Za-z0-9_-]{12,}\b|"
     r"\bgsk_[A-Za-z0-9_-]{12,}\b|"
     r"\bAIza[A-Za-z0-9_-]{16,}\b|"
+    r"\bAKIA[0-9A-Z]{16}\b|"
     r"\bgh[pousr]_[A-Za-z0-9_]{16,}\b|"
+    r"\bgithub_pat_[A-Za-z0-9_]{20,}\b|"
+    r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----|"
+    r"\b\d{3}-\d{2}-\d{4}\b|"
+    r"\b(?:4\d{3}|5[1-5]\d{2}|3[47]\d{2}|6(?:011|5\d{2}))(?:[ -]?\d{4}){2,3}\b|"
     r"(?i:\bBearer\s+[A-Za-z0-9._\-]{12,})|"
     r"(?i:\b(?:api[_-]?key|password|secret|token)\s*[:=]\s*['\"]?[^\s'\"]{6,}['\"]?)"
     r")"
@@ -226,8 +247,26 @@ _SECRET_PATTERNS = re.compile(
 
 
 def redact(text: str) -> str:
-    """Redact common API keys, tokens, and credential patterns from logs and journals."""
+    """Redact API keys, tokens, private keys, SSNs, card numbers, and credential patterns from logs and journals."""
     return _SECRET_PATTERNS.sub("[REDACTED]", str(text or ""))
+
+
+def policy_fingerprint(cfg: dict) -> str:
+    """Compute a deterministic SHA-256 fingerprint of core security policy settings for tamper detection."""
+    import hashlib
+    core = {
+        "us_models_only": bool(cfg.get("us_models_only", True)),
+        "allow_internet_tools": bool(cfg.get("allow_internet_tools", False)),
+        "confirm_risky_actions": bool(cfg.get("confirm_risky_actions", True)),
+        "lockdown": bool(cfg.get("lockdown", False)),
+        "remote_companion_enabled": bool(cfg.get("remote_companion_enabled", False)),
+        "sentinel_monitoring_enabled": bool(cfg.get("sentinel_monitoring_enabled", False)),
+        "sentinel_remote_enabled": bool(cfg.get("sentinel_remote_enabled", False)),
+        "sentinel_remote_reviewed": bool(cfg.get("sentinel_remote_reviewed", False)),
+        "domain_permissions": cfg.get("domain_permissions") or {},
+        "web_port": int(cfg.get("web_port", 8765)),
+    }
+    return hashlib.sha256(json.dumps(core, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def fence(text: str) -> str:

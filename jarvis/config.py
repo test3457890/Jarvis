@@ -165,6 +165,14 @@ DEFAULTS = {
     "domain_permissions": {},
     # Mobile companion pairing: disabled by default, never exposed to public internet.
     "remote_companion_enabled": False,
+    # Sentinel Privacy Shield: monitoring, paid breach APIs, and remote ops are disabled by default.
+    "sentinel_monitoring_enabled": False,
+    "sentinel_breach_providers": {},
+    "sentinel_remote_enabled": False,
+    "sentinel_remote_reviewed": False,
+    "sentinel_approved_scan_workspaces": [],
+    "sentinel_vault_auto_lock_seconds": 300,
+    "session_ttl_seconds": 14400,
     # Privacy & conversation state
     "temporary_chat": False,
     "active_project": "",

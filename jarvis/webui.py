@@ -8,14 +8,88 @@ import queue
 import secrets
 import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import assistants, config, images, vision
+from . import assistants, config, images, secure, vision
 
 UI_FILE = Path(__file__).with_name("ui.html")
 CC_DIR = Path(__file__).with_name("static") / "cc"
 REQUEST_BODY_TIMEOUT = 10
+
+
+class SessionManager:
+    """Short-lived, revocable per-HUD session token manager with expiration."""
+
+    def __init__(self, ttl_seconds: int = 14400) -> None:
+        self.ttl_seconds = max(60, min(int(ttl_seconds), 86400))
+        self._lock = threading.Lock()
+        self._sessions: dict[str, float] = {}
+        self._revoked: set[str] = set()
+        self._primary_token: str | None = None
+
+    def current_or_issue(self, *, now: float | None = None) -> str:
+        ts = time.monotonic() if now is None else float(now)
+        with self._lock:
+            if (
+                self._primary_token
+                and self._primary_token not in self._revoked
+                and self._sessions.get(self._primary_token, 0.0) > ts
+            ):
+                return self._primary_token
+            tok = secrets.token_urlsafe(24)
+            self._sessions[tok] = ts + self.ttl_seconds
+            self._primary_token = tok
+            return tok
+
+    def issue(self, *, now: float | None = None) -> str:
+        ts = time.monotonic() if now is None else float(now)
+        tok = secrets.token_urlsafe(24)
+        with self._lock:
+            self._sessions[tok] = ts + self.ttl_seconds
+            self._primary_token = tok
+        return tok
+
+    def validate(self, candidate: str, *, now: float | None = None) -> bool:
+        if not candidate:
+            return False
+        ts = time.monotonic() if now is None else float(now)
+        with self._lock:
+            if candidate in self._revoked:
+                return False
+            for tok, exp in list(self._sessions.items()):
+                if secrets.compare_digest(candidate, tok):
+                    if ts > exp:
+                        self._sessions.pop(tok, None)
+                        return False
+                    return True
+        return False
+
+    def revoke(self, token: str) -> bool:
+        with self._lock:
+            existed = token in self._sessions
+            self._sessions.pop(token, None)
+            self._revoked.add(token)
+            if self._primary_token == token:
+                self._primary_token = None
+        if existed:
+            secure.audit("sentinel_session_revoked", {"scope": "single"})
+        return existed
+
+    def revoke_all(self) -> int:
+        with self._lock:
+            count = len(self._sessions)
+            self._revoked.update(self._sessions.keys())
+            self._sessions.clear()
+            self._primary_token = None
+        secure.audit("sentinel_session_revoked", {"scope": "all", "count": count})
+        return count
+
+    def active_count(self, *, now: float | None = None) -> int:
+        ts = time.monotonic() if now is None else float(now)
+        with self._lock:
+            return sum(1 for t, exp in self._sessions.items() if t not in self._revoked and ts <= exp)
 
 
 class EventBus:
@@ -42,7 +116,11 @@ class EventBus:
 
 def serve(app, port: int):
     bus = app.bus
-    token = secrets.token_urlsafe(24)
+    ttl = int((getattr(app, "cfg", {}) or {}).get("session_ttl_seconds", 14400))
+    sessions = SessionManager(ttl_seconds=ttl)
+    if hasattr(app, "attach_session_manager"):
+        app.attach_session_manager(sessions)
+    auth_limiter = secure.RateLimiter()
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     allowed_origins = {f"http://{h}" for h in allowed_hosts}
 
@@ -84,7 +162,12 @@ def serve(app, port: int):
             origin = self.headers.get("Origin")
             if origin and origin not in allowed_origins:
                 return False
-            return secrets.compare_digest(self.headers.get("X-Jarvis-Key", ""), token)
+            key = self.headers.get("X-Jarvis-Key", "")
+            if sessions.validate(key):
+                return True
+            client = (self.client_address[0] if self.client_address else "local")
+            auth_limiter.allow(f"hud_auth_fail:{client}", 30, 60.0)
+            return False
 
         def _drain_rejected_body(self):
             """Consume only bytes already arriving for a rejected POST before Windows closes it."""
@@ -107,7 +190,7 @@ def serve(app, port: int):
             if self.path == "/":
                 theme = app.cfg.get("theme")
                 mode = app.cfg.get("mode")
-                page = (UI_FILE.read_text(encoding="utf-8").replace("__JARVIS_KEY__", token)
+                page = (UI_FILE.read_text(encoding="utf-8").replace("__JARVIS_KEY__", sessions.current_or_issue())
                         .replace("__JARVIS_THEME__", theme if theme in config.THEMES else "hud")
                         .replace("__JARVIS_MODE__", mode if mode in config.MODES else "everyday")
                         .replace("__JARVIS_VIEW__", app.cfg.get("workspace_view") if app.cfg.get("workspace_view") in config.WORKSPACE_VIEWS else "classic")
@@ -131,7 +214,7 @@ def serve(app, port: int):
                     return self._json({"error": "Modern Command Center bundle not built yet."}, 503)
                 page = (
                     cc_index.read_text(encoding="utf-8")
-                    .replace("__JARVIS_KEY__", token)
+                    .replace("__JARVIS_KEY__", sessions.current_or_issue())
                     .replace("__JARVIS_THEME__", app.cfg.get("theme") if app.cfg.get("theme") in config.THEMES else "hud")
                 )
                 csp = ("default-src 'self'; script-src 'self' 'unsafe-inline'; "
@@ -163,7 +246,7 @@ def serve(app, port: int):
                 )
                 return self._send(200, target.read_bytes(), ctype)
             if self.path.startswith("/api/events"):
-                if not secrets.compare_digest(self.path.partition("key=")[2], token):
+                if not sessions.validate(self.path.partition("key=")[2]):
                     return self._json({"error": "forbidden"}, 403)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -200,7 +283,7 @@ def serve(app, port: int):
             elif self.path == "/api/audio-devices":
                 self._json(app.audio_devices_operation())
             elif self.path == "/api/security":
-                self._json(app.security_operation())
+                self._json(app.security_operation(live_port=port))
             elif self.path == "/api/agents":
                 self._json(app.agents_operation())
             elif self.path == "/api/mcp":
@@ -269,6 +352,8 @@ def serve(app, port: int):
                 self._json(app.smarthome_operation())
             elif self.path == "/api/sentinel-ops":
                 self._json(app.sentinel_ops_operation())
+            elif self.path == "/api/sentinel-shield":
+                self._json(app.sentinel_shield_operation())
             elif self.path == "/api/containers":
                 self._json(app.containers_operation())
             elif self.path == "/api/coop-agents":
@@ -426,7 +511,7 @@ def serve(app, port: int):
             elif self.path in ("/api/mcp", "/api/conversations", "/api/projects", "/api/feeds", "/api/documents/preview",
                                "/api/providers", "/api/tools/dry-run", "/api/bgtasks", "/api/monitors", "/api/macros", "/api/daily-summary",
                                "/api/pro", "/api/companion", "/api/geospatial", "/api/voice-studio",
-                               "/api/uia", "/api/smarthome", "/api/vision/ocr", "/api/sentinel-ops", "/api/containers",
+                               "/api/uia", "/api/smarthome", "/api/vision/ocr", "/api/sentinel-ops", "/api/sentinel-shield", "/api/containers",
                                "/api/coop-agents", "/api/office", "/api/catalogue", "/api/arbiter",
                                "/api/guardrail", "/api/bargein", "/api/mesh"):
                 try:
@@ -450,6 +535,7 @@ def serve(app, port: int):
                         "/api/smarthome": app.smarthome_operation,
                         "/api/vision/ocr": app.vision_ocr_operation,
                         "/api/sentinel-ops": app.sentinel_ops_operation,
+                        "/api/sentinel-shield": app.sentinel_shield_operation,
                         "/api/containers": app.containers_operation,
                         "/api/coop-agents": app.coop_agents_operation,
                         "/api/office": app.office_operation,
@@ -460,7 +546,9 @@ def serve(app, port: int):
                         "/api/mesh": app.mesh_operation,
                     }
                     result = ops[self.path](data)
-                except (ValueError, TypeError, OSError, PermissionError) as error:
+                except PermissionError as error:
+                    return self._json({"error": str(error)}, 403)
+                except (ValueError, TypeError, OSError) as error:
                     return self._json({"error": str(error)}, 400)
                 self._json(result)
             elif self.path == "/api/voice-preview":
@@ -479,5 +567,6 @@ def serve(app, port: int):
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.daemon_threads = True
+    server.session_manager = sessions
     threading.Thread(target=server.serve_forever, daemon=True, name="web").start()
     return server

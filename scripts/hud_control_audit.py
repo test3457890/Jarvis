@@ -895,11 +895,29 @@ def audit(app, cfg, code, files, url):
             expect(page.locator("#setup-status")).to_contain_text("Saved")
             until(lambda: json.loads(config.CONFIG_PATH.read_text()).get("ocr_enabled") is True)
 
-        @check("Sentinel security & MCP", "run local security audit, reject shell MCP, register and remove valid MCP", "defensive checks pass, shell rejected, disabled server added and removed")
+        @check("Sentinel security & MCP", "run local security audit, reject shell MCP, register and remove valid MCP", "audit evidence counts and rows match, shell rejected, disabled server added and removed")
         def _():
             page.locator("#sentinel-panel summary").click()
-            page.locator("#sentinel-refresh").click()
-            expect(page.locator("#sentinel-status")).to_contain_text("defensive checks completed")
+            with page.expect_response(lambda response: response.url.endswith("/api/security")
+                                      and response.request.method == "GET") as audit_response:
+                page.locator("#sentinel-refresh").click()
+            response = audit_response.value
+            assert response.ok, "security audit request failed"
+            checks = response.json()["checks"]
+            assert checks, "security audit returned no checks"
+            assert not any(item["status"] == "fail" for item in checks), "security enforcement check failed"
+            verified = sum(item["status"] == "pass" and item["verification_level"] in
+                           ("tested_enforcement", "observed_runtime_state") for item in checks)
+            assert verified > 0, "security audit returned no verified evidence"
+            expect(page.locator("#sentinel-status")).to_have_text(
+                f"{len(checks)} security checks completed ({verified} verified with runtime/enforcement evidence)."
+            )
+            rows = page.locator("#sentinel-list > .memory-row")
+            expect(rows).to_have_count(len(checks))
+            for index, item in enumerate(checks):
+                status = item["status"].upper().replace("_", " ")
+                level = item["verification_level"].replace("_", " ")
+                expect(rows.nth(index)).to_contain_text(f"[{status} · {level}] {item['label']}")
             expect(page.locator("#sentinel-list")).to_contain_text("HUD loopback binding")
             page.locator("#mcp-refresh").click()
             expect(page.locator("#mcp-list")).to_contain_text("No local MCP servers configured")

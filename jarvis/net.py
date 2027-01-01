@@ -114,17 +114,31 @@ def allowed_endpoints(cfg: dict) -> set[tuple[str, str, int]]:
             ha_ep = _parse_endpoint(ha_url)
             if ha_ep:
                 allowed.add(ha_ep)
+        # Sentinel Privacy Shield opt-in providers: disabled unless monitoring + specific provider enabled and Lockdown off
+        if cfg.get("sentinel_monitoring_enabled") and not cfg.get("lockdown"):
+            sprov = cfg.get("sentinel_breach_providers") or {}
+            if sprov.get("hibp_pwned_passwords"):
+                allowed.add(("https", "api.pwnedpasswords.com", 443))
+            if sprov.get("hibp_breached_account") and secure.has_secret("hibp_api_key"):
+                allowed.add(("https", "haveibeenpwned.com", 443))
+            if sprov.get("state_ag_breach_notices"):
+                allowed.add(("https", "data.wa.gov", 443))
+            if sprov.get("github_security_alerts") and (
+                secure.has_secret("sentinel_github_security_alerts_key") or secure.has_secret("github_upload_token")
+            ):
+                allowed.add(("https", "api.github.com", 443))
         # Cloud inference endpoints are excluded by the mandatory US open-weight policy.
 
     return allowed
 
 
-def check_url(url: str, cfg: dict, purpose: str = "") -> str:
+def check_url(url: str, cfg: dict, purpose: str = "", *, record_audit: bool = True) -> str:
     """Validate that url is on the allowlist; fail closed and audit otherwise."""
     ep = _parse_endpoint(url)
     if not ep or ep not in allowed_endpoints(cfg):
         # URLs can contain private calendar tokens, credentials and query text.
-        secure.audit("network_blocked", {"endpoint": list(ep) if ep else "invalid", "purpose": purpose})
+        if record_audit:
+            secure.audit("network_blocked", {"endpoint": list(ep) if ep else "invalid", "purpose": purpose})
         raise NetworkBlockedError("Blocked outbound request (not on allowlist).")
     return url
 

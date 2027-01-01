@@ -35,9 +35,9 @@ Jarvis is built around a fail-closed, local-first security posture. Every capabi
    - API keys, tokens, calendar links, and passwords are encrypted with Windows DPAPI (`CryptProtectData`) bound to the current Windows user in `%APPDATA%\Jarvis\secrets.bin` and never written to `config.json`.
    - Card numbers, SSNs, and password/token patterns are redacted before writing to conversation history, remembered facts, workflow templates, or GitHub issue drafts.
 
-7. **Sentinel Local Audit (`jarvis/sentinel.py`)**
-   - Run `python -m jarvis security-audit` or open **Sentinel security & MCP** in the HUD to inspect local security posture, blocked audit events, active extensions/MCP servers, and Finance/Health domain boundaries.
-   - Strictly defensive and local-only. Never disables Windows Defender, adds AV exclusions, or targets unauthorized systems.
+7. **Sentinel Privacy Shield & Independent Verification (`jarvis/sentinel.py`, `jarvis/sentinel_shield.py`, `jarvis/identity_vault.py`, `jarvis/github_privacy.py`)**
+   - Run `python -m jarvis security-audit`, `python -m jarvis sentinel-shield`, or open **Sentinel Privacy Shield & MCP** in the HUD to inspect evidence-backed security checks (`tested_enforcement`, `observed_runtime_state`, `configured_policy`, `unverified_protection`), isolated encrypted Identity Vault status, monitoring coverage, GitHub privacy scan findings, and the persistent incident containment state machine.
+   - Strictly defensive and local-only. Never disables Windows Defender, adds AV exclusions, auto-unlocks containment, or targets unauthorized systems. See [Sentinel Privacy Shield.md](Sentinel%20Privacy%20Shield.md).
 
 ## Known Security Boundaries & Limitations
 

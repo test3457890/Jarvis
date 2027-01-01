@@ -13,6 +13,18 @@ config.json
 notes/
 HANDOFF.md
 .env
+.env.*
+*.sqlite
+*.sqlite3
+*.pem
+*.key
+*.p12
+*.pfx
+*.vault
+identity_vault/
+sentinel/
+sentinel_shield.db
+incident-evidence/
 
 dist/
 hud-captures/
