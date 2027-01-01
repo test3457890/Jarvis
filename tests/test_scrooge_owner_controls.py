@@ -5,6 +5,8 @@ Nothing here moves money. Every amount, recipient, and platform is made up.
 from __future__ import annotations
 
 import json
+import os
+import stat
 import threading
 from decimal import Decimal
 from types import SimpleNamespace
@@ -113,6 +115,26 @@ def test_turning_the_clock_back_frees_nothing(fin, monkeypatch):
     monkeypatch.setattr(business, "_today", lambda: "2027-01-01")
     with pytest.raises(PermissionError, match="'daily'"):
         reserve(fin, "8.00")
+
+
+def test_turning_the_clock_forward_while_running_frees_nothing(fin, monkeypatch):
+    limits(fin, daily="10", monthly="15", marketplace_fee="100")
+    reserve(fin, "8.00")
+    real, uptime = business.time.time, business._uptime
+    monkeypatch.setattr(business.time, "time", lambda: real() + 40 * 86400)
+    with pytest.raises(PermissionError, match="'daily'"):
+        reserve(fin, "8.00")
+    # Real time also passes on the clock that cannot be set, so a later month starts as usual.
+    monkeypatch.setattr(business, "_uptime", lambda: uptime() + 40 * 86400)
+    reserve(fin, "8.00")
+
+
+def test_an_expired_approval_cannot_reserve_money(fin):
+    limits(fin, daily="10", monthly="100", marketplace_fee="100")
+    old = approved(fin)["id"]
+    fin.mem.db.execute("UPDATE scrooge_approvals SET expires_at='2020-01-01T00:00:00Z' WHERE id=?", (old,))
+    with pytest.raises(PermissionError, match="expired"):
+        reserve(fin, approval_id=old)
 
 
 def test_category_and_project_limits_add_up(fin):
@@ -567,6 +589,25 @@ def test_actions_that_cannot_be_shown_exactly_are_refused(fin, extra):
     with pytest.raises(ValueError):
         approvals.request_approval(fin.mem, fin.cfg, **args)
     assert approvals.list_approvals(fin.mem) == []
+
+
+def test_old_approval_details_are_removed(fin):
+    old = approved(fin, data_shared="private detail", payload={"note": "private note"})
+    recent = approved(fin)["id"]
+    fin.mem.db.execute("UPDATE scrooge_approvals SET expires_at='2020-01-01T00:00:00Z' WHERE id=?", (old["id"],))
+    shown = {row["id"]: row for row in approvals.list_approvals(fin.mem)}
+    assert shown[recent]["complete"] and shown[recent]["recipient"] == "Shop"
+    left = shown[old["id"]]
+    assert (left["status"], left["action_hash"], left["action"]) == ("expired", old["action_hash"], None)
+    assert "30 days" in left["problem"]
+    assert "private" not in "\n".join(fin.mem.db.iterdump())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows keeps user folders private itself")
+def test_only_this_user_can_read_the_database_and_its_backups(fin):
+    copy = fin.dir / "backups" / recovery.backup(fin.mem)
+    for path in (mem_mod.DB_PATH, mem_mod.DB_PATH.with_name(mem_mod.DB_PATH.name + "-wal"), copy):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600, path.name
 
 
 def test_approval_covers_only_the_action_that_was_shown(fin):

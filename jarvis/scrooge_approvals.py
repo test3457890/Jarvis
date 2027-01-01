@@ -70,6 +70,20 @@ def _now_utc() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
 
 
+DETAIL_DAYS = 30
+
+
+def _forget_old_details(mem) -> None:
+    """Remove what was asked, and from whom, 30 days after a request expired. The hash and the dates stay."""
+    cutoff = (_now_utc() - dt.timedelta(days=DETAIL_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with mem._lock, mem.db:
+        mem.db.execute("DELETE FROM scrooge_approval_actions WHERE approval_id IN"
+                       " (SELECT id FROM scrooge_approvals WHERE expires_at < ?)", (cutoff,))
+        mem.db.execute("UPDATE scrooge_approvals SET recipient='', data_shared='', risks='',"
+                       " status=CASE WHEN status IN ('pending','approved') THEN 'expired' ELSE status END"
+                       " WHERE expires_at < ? AND recipient != ''", (cutoff,))
+
+
 MAX_ACTION_CHARS = 20_000
 _LIMITS = {"recipient": 160, "platform": 120, "data_shared": 300, "risks": 400}
 
@@ -142,6 +156,7 @@ def request_approval(
         raise ValueError("payload must be an object.")
     ttl = max(1, min(1440, int(ttl_minutes)))
     init_db(mem)
+    _forget_old_details(mem)
     now = _now_utc()
     expires = now + dt.timedelta(minutes=ttl)
     amount = Decimal(str(financial_amount))
@@ -337,6 +352,8 @@ def _describe(row: dict[str, Any]) -> dict[str, Any]:
         complete = compute_action_hash(**named) == row["action_hash"] and action["risks"] == row["risks"]
     except (ValueError, TypeError, KeyError):
         action, complete = None, False
+    if not row["recipient"]:  # Every request names a recipient, so the details were removed.
+        return {**row, "action": None, "complete": False, "problem": "The details were removed 30 days after this request expired."}
     problem = "" if complete else "The complete action is missing or was changed. Deny this request and ask again."
     return {**row, "action": action if complete else None, "complete": complete, "problem": problem}
 
@@ -354,6 +371,7 @@ def get_approval(mem, approval_id: str) -> dict[str, Any]:
 
 def list_approvals(mem, status: str | None = None) -> list[dict[str, Any]]:
     init_db(mem)
+    _forget_old_details(mem)
     with mem._lock:
         cur = mem.db.execute(_SELECT + " WHERE ? IS NULL OR a.status=? ORDER BY a.created_at DESC", (status or None, status))
         cols = [d[0] for d in cur.description]
