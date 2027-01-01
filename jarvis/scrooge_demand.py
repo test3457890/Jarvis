@@ -91,12 +91,10 @@ def prepare_outreach_or_retention_draft(
     init_db(mem)
     rid = f"ret-{secrets.token_hex(5)}"
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    clean_msg = memory.redact(str(draft_message or "").strip())[:600]
-    with mem._lock, mem.db:
-        mem.db.execute(
-            "INSERT INTO scrooge_retention_plans (id, customer_label, offer_type, draft_message, approval_required, created_at) VALUES (?,?,?,?,?,?)",
-            (rid, memory.redact(str(customer_label)[:80]), offer_type, clean_msg, 1, now),
-        )
+    clean_msg = memory.redact(str(draft_message or "").strip())
+    if len(clean_msg) > 600:
+        raise ValueError("The message is longer than 600 characters. Shorten it, so that nothing is cut off.")
+    # The approval comes first. When it is refused, no plan is stored. The owner sees the whole message.
     apr = scrooge_approvals.request_approval(
         mem,
         cfg,
@@ -106,6 +104,11 @@ def prepare_outreach_or_retention_draft(
         financial_amount="0.00",
         data_shared="outreach_message_draft",
         risks="External client communication requires owner review.",
-        payload={"retention_id": rid, "offer_type": offer_type},
+        payload={"retention_id": rid, "offer_type": offer_type, "message": clean_msg},
     )
+    with mem._lock, mem.db:
+        mem.db.execute(
+            "INSERT INTO scrooge_retention_plans (id, customer_label, offer_type, draft_message, approval_required, created_at) VALUES (?,?,?,?,?,?)",
+            (rid, memory.redact(str(customer_label)[:80]), offer_type, clean_msg, 1, now),
+        )
     return {"id": rid, "approval_id": apr["id"], "sent": False, "auto_charge_enabled": False}

@@ -77,12 +77,26 @@ def inspect_and_sanitize_deliverable(
 
 
 def strip_image_metadata(image_bytes: bytes) -> bytes:
-    """Strip EXIF/embedded metadata from a deliverable PNG/JPEG/WEBP image using Pillow."""
-    from PIL import Image
-    with Image.open(io.BytesIO(image_bytes)) as img:
-        clean = Image.new(img.mode, img.size)
-        data = list(img.get_flattened_data() if hasattr(img, "get_flattened_data") else img.getdata())
-        clean.putdata(data)
+    """Return the same picture without EXIF, text, colour profile, or other embedded data.
+
+    Pixels, palette, transparency, and the visible orientation stay. Still PNG, JPEG, and WEBP images only.
+    """
+    from PIL import Image, ImageOps
+    with Image.open(io.BytesIO(image_bytes)) as source:
+        kind = source.format
+        if kind not in ("PNG", "JPEG", "WEBP"):
+            raise ValueError("Only PNG, JPEG, and WEBP images can be cleaned.")
+        if getattr(source, "n_frames", 1) > 1:
+            raise ValueError("Animated images cannot be cleaned. Export a still image.")
+        source.load()
+        # The orientation is part of the metadata, so turn the pixels before it is removed.
+        img = ImageOps.exif_transpose(source)
+        clean = Image.frombytes(img.mode, img.size, img.tobytes())
+        options: dict[str, Any] = {} if kind == "PNG" else {"quality": 95}
+        if img.mode == "P":
+            clean.putpalette(img.getpalette("RGB"), "RGB")
+        if kind == "PNG" and source.info.get("transparency") is not None:
+            options["transparency"] = source.info["transparency"]
         out = io.BytesIO()
-        clean.save(out, format=img.format or "PNG")
+        clean.save(out, format=kind, **options)
         return out.getvalue()

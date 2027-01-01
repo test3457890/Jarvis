@@ -17,6 +17,7 @@ from typing import Any
 
 from . import (
     domains,
+    owner_auth,
     scrooge_approvals,
     scrooge_business,
     scrooge_compliance,
@@ -251,13 +252,16 @@ def start_microbiz_job(
     estimated_hours: str | float = "2.0",
     explicit_authorization: bool = False,
     scope_url: str = "",
+    owner_passphrase: str = "",
 ) -> dict[str, Any]:
     """Steps 1–5 of the supervised MicroBusiness workflow (stops before execution for owner approval)."""
     domains.check_domain_access(cfg, "finance", write=False)
     if category not in SERVICE_CATEGORIES:
         raise ValueError(f"Category must be one of {sorted(SERVICE_CATEGORIES)}.")
 
-    # Step 3: Permission & authorization checks
+    # Step 3: Permission & authorization checks. The passphrase shows that this statement comes from the owner.
+    if explicit_authorization:
+        owner_auth.require_owner(owner_passphrase, "scrooge_job_authorization")
     comp = scrooge_compliance.evaluate_compliance(action_description=f"{title} {description}")
     if not comp["passed"]:
         raise PermissionError(f"Service blocked by compliance: {'; '.join(comp['reasons'])}")
@@ -274,10 +278,10 @@ def start_microbiz_job(
         secure.audit("scrooge_restoration_restricted_blocked", {"title": title[:80]})
         raise PermissionError("Blocked: digital restoration cannot process restricted CAP, university, employer, or medical records without authorization.")
 
-    # Step 4: Enforce zero-default external spending & no-debt policy
+    # Step 4: The estimate must fit the spending limits. Spending itself needs its own approval later.
     est_cost = Decimal(str(estimated_cost_usd)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     if est_cost > Decimal("0.00"):
-        scrooge_business.check_spending_allowed(mem, cfg, category="per_project", amount_usd=est_cost, owner_approved=False)
+        scrooge_business.check_spending_allowed(mem, cfg, category="marketplace_fee", amount_usd=est_cost)
 
     init_db(mem)
     jid = f"mbz-{secrets.token_hex(5)}"
@@ -374,7 +378,7 @@ def verify_service_marketplace(
     marketplace_id: str,
     tos_verified: bool = False,
     ai_policy_verified: bool = False,
-    owner_approved: bool = False,
+    owner_passphrase: str = "",
     bypass_antibot: bool = False,
 ) -> dict[str, Any]:
     """New marketplace integrations remain disabled until ToS, AI-policy, and owner approval are verified."""
@@ -383,12 +387,14 @@ def verify_service_marketplace(
         secure.audit("scrooge_marketplace_antibot_blocked", {"marketplace": marketplace_id[:60]})
         raise PermissionError("Bypassing marketplace anti-bot protections is strictly prohibited.")
     init_db(mem)
-    enabled = bool(tos_verified and ai_policy_verified and owner_approved)
+    enabled = tos_verified is True and ai_policy_verified is True and bool(owner_passphrase)
+    if enabled:
+        owner_auth.require_owner(owner_passphrase, "scrooge_enable_marketplace")
     with mem._lock, mem.db:
         mem.db.execute(
             """INSERT OR REPLACE INTO scrooge_service_marketplaces
                (marketplace_id, enabled, tos_verified, ai_policy_verified, automation_restricted, owner_approved, notes)
                VALUES (?,?,?,?,?,?,?)""",
-            (str(marketplace_id)[:60], int(enabled), int(tos_verified), int(ai_policy_verified), 1, int(owner_approved), "Verified" if enabled else "Disabled pending verification"),
+            (str(marketplace_id)[:60], int(enabled), int(tos_verified), int(ai_policy_verified), 1, int(enabled), "Verified" if enabled else "Disabled pending verification"),
         )
     return {"marketplace_id": marketplace_id, "enabled": enabled, "human_participation_required_for_usability_tests": True}

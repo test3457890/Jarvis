@@ -112,7 +112,7 @@ def evaluate_micro_software(
     ownership_verified: bool = False,
     license_verified: bool = False,
     contributor_rights_verified: bool = False,
-    owner_approved: bool = False,
+    owner_passphrase: str = "",
     model_used: str = "granite-code:8b",
 ) -> dict[str, Any]:
     """Evaluate a micro-software product opportunity with strict repo & US-model checks."""
@@ -127,7 +127,7 @@ def evaluate_micro_software(
         ownership_verified=ownership_verified,
         license_verified=license_verified,
         contributor_rights_verified=contributor_rights_verified,
-        owner_approved_monetization=owner_approved,
+        owner_passphrase=owner_passphrase,
     )
     init_db(mem)
     sid = f"msw-{secrets.token_hex(5)}"
@@ -138,6 +138,6 @@ def evaluate_micro_software(
                (id, name, category, github_repo, ownership_verified, license_verified,
                 contributor_rights_verified, owner_approved, stage, created_at)
                VALUES (?,?,?,?,?,?,?,?,?,?)""",
-            (sid, str(name)[:120], category, str(github_repo)[:140], int(ownership_verified), int(license_verified), int(contributor_rights_verified), int(owner_approved), "staged_prototype", now),
+            (sid, str(name)[:120], category, str(github_repo)[:140], int(ownership_verified), int(license_verified), int(contributor_rights_verified), int(bool(github_repo)), "staged_prototype", now),
         )
     return {"id": sid, "name": name, "category": category, "stage": "staged_prototype", "model_used": model_used}
