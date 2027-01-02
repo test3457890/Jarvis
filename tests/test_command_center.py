@@ -57,7 +57,9 @@ def test_http_uia_approval_is_bound_to_exact_action_and_expires(monkeypatch):
     app = object.__new__(jarvis_main.App)
     app.cfg = dict(config.DEFAULTS, lockdown=False)
     app._sensitive_lock = threading.Lock()
+    app._turn_lock = threading.Lock()
     app._sensitive_pending = None
+    app._incident_active = lambda: False
     events = []
     app.emit = lambda kind, data: events.append((kind, data))
     app.brain = SimpleNamespace(confirm_pending=lambda yes, expected_id: "No matching approval.")
@@ -335,7 +337,7 @@ def test_connector_catalogue_and_command_center_http_endpoints(tmp_path, monkeyp
     server = webui.serve(app, port)
     base = f"http://127.0.0.1:{port}"
     try:
-        html = urllib.request.urlopen(base + "/", timeout=5).read().decode("utf-8")
+        html = urllib.request.urlopen(server.open_url(), timeout=5).read().decode("utf-8")
         key = re.search(r"\bKEY\s*=\s*['\"]([^'\"]+)['\"]", html).group(1)
         hdrs = {"X-Jarvis-Key": key, "Origin": base, "Content-Type": "application/json"}
 

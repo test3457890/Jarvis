@@ -66,6 +66,7 @@ def run_audit() -> tuple[int, int]:
                 page_errors: list[str] = []
                 page.on("pageerror", lambda err: page_errors.append(str(err)))
 
+                page.goto(server.open_url())  # Signs in this tab.
                 page.goto(f"{base}/command-center", wait_until="networkidle")
 
                 check("Command Center loads with Jarvis & TUKI core indicators", lambda: (

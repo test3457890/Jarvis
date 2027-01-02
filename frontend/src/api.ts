@@ -17,6 +17,9 @@ export async function api<T = any>(path: string, body?: Record<string, unknown>)
   }
   const res = await fetch(path, init);
   const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+  if (data.error === 'forbidden') {
+    throw new Error('This page is not signed in. Open Jarvis again from its shortcut, or run "python -m jarvis open" in a terminal.');
+  }
   if (!res.ok) {
     throw new Error(data.error || `HTTP ${res.status}`);
   }

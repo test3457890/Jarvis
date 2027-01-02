@@ -5,7 +5,9 @@ __pycache__/
 *.db
 *.bak
 *.log
-secrets.bin
+secrets*.bin
+hud-opener.json
+secrets.lock
 actions.log
 canvas.ics
 *.ics
@@ -13,6 +15,19 @@ config.json
 notes/
 HANDOFF.md
 .env
+.env.*
+*.sqlite
+*.sqlite3
+*.pem
+*.key
+*.p12
+*.pfx
+*.vault
+identity_vault/
+sentinel/
+sentinel_shield.db
+notifications.db
+incident-evidence/
 
 dist/
 hud-captures/

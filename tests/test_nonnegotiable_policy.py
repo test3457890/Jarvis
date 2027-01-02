@@ -142,7 +142,7 @@ def test_real_loopback_policy_boundaries(isolated_app,monkeypatch):
         for path in ("/api/scrooge","/api/session","/api/pc-health"):
             assert call(path)[0]==403
             assert call(path,{"action":"unknown"})[0]==403
-        html=urllib.request.urlopen(base,timeout=5).read().decode()
+        html=urllib.request.urlopen(server.open_url(),timeout=5).read().decode()
         token=re.search(r'const KEY = "([^"]+)"',html).group(1)
         auth={"X-Jarvis-Key":token,"Origin":base}
         assert call("/api/wellbeing",{"card":"grounding","consent":True})[0]==403

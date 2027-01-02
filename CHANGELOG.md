@@ -2,6 +2,24 @@
 
 ## 2.0.0-rc2 (Development prerelease)
 
+- Unreleased (2027-01-02): signing out every page now also stops a page that is signing in at that moment. Lockdown and incident containment cancel pairing codes that are still waiting, and a pairing that was already under way can no longer finish after them.
+
+- Unreleased (2027-01-01): the HUD address alone no longer signs a page in. Jarvis opens a signed-in page itself, and starting it again or running `python -m jarvis open` shows the one that is already running. After all pages are signed out, a reload stays signed out and open event streams end. Pairing a phone or remote device now needs the owner passphrase. `python -m jarvis connect-credentials` saves the login for an outside notification service; every service stays off until turned on.
+
+- Unreleased (2027-01-01): computer status and the briefing now work on systems without a C: drive. The screen check for the briefing waits for the real briefing and fails when it fails.
+
+- Unreleased (2027-01-01): the staged-change privacy scan now blocks the commit when git cannot list or read the staged changes, handles accented file names, and always lists staged findings first. A monitoring check with no data source connected is reported as not checked, never as clean. A removal request can no longer be marked approved without the owner approval step.
+
+- Unreleased (2027-01-01): an owner passphrase now protects incident recovery, outside notification settings, and evidence. Run `python -m jarvis owner-setup` once. Lockdown can no longer be turned off during an incident. Outside notifications use fixed templates only, and provider error text is never kept. Saved credentials and vault files are written atomically, unreadable credentials are never replaced, and `python -m jarvis secrets-recover` restores the backup. Vault restores need a confirmed preview and can be undone. Notification recipients added before this version need no change on Windows; other systems must add them again.
+
+- Unreleased (2027-01-01): JARVIS Connect now requires an owner-confirmed live test for each recipient and voids it when the recipient or provider settings change, reserves paid spending atomically, never repeats a send with an unclear result, and cleans titles and bodies before storage, logs, results, or sending. Mocked providers only; no real message was sent.
+
+- Unreleased (2027-01-02): a spending reservation now needs an approval for exactly the same action: type, recipient, platform, amount, shared data, details, category, project, and purpose. Using the approval and reserving the money happen together or not at all, so a refused attempt leaves the approval usable for the right action. Approvals show what the money is for. A signed policy without the record of the newest signed revision is refused until the owner resets it. Asking for an approval and withdrawing all approvals now take turns, so a request that was being prepared when a Lockdown or freeze began is never stored. The Lockdown button also withdraws open approvals. While an incident is contained, no other waiting action can be created either.
+
+- Unreleased (2027-01-01): Scrooge owner control. Approvals, spending limits, financial recovery, and policy changes need an owner passphrase that is set in a terminal. Spending adds up per day, month, category, and project, with atomic reservations. Freezes last until the owner ends them, also after restoring a backup. Policies need the owner's signature. Approvals show the complete action. The 30-day simulation no longer writes into real records. Cleaning an image keeps palette colours, transparency, and orientation. Outreach approvals show the whole message. Everything stays local and simulated.
+
+- Unreleased (2027-01-01): an expired approval can no longer reserve money, moving the clock forward while JARVIS runs does not start a new limit period, approval details are removed 30 days after they expire, and on macOS and Linux only your user can read the database and its backups.
+
 - Unreleased (2026-12-28): manually staged cross-assistant evidence candidates, separate owner review, exact per-scope deduplication with origin labels, explicit revocation and stale-index blocking through the existing local knowledge index. No provider memory APIs, automatic conversation imports, cloud transfer or model training. See docs/CollectiveMemory.md.
 
 - Unreleased (2026-12-28): deterministic reference route plans, opt-in global revision notice publishing to a local desktop-sync folder, protected assistant fast-path guards and offline non-clinical wellness/health preparation cards via CLI and loopback HUD. No cloud account, external dispatcher, medical record or live financial integration added. See docs/ReferenceRouting.md.

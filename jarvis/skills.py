@@ -223,6 +223,10 @@ def run(ctx: Context, name: str, args: dict, confirmed=False) -> str:
         if ctx.cancelled is not None and ctx.cancelled.is_set():
             return "Stopped by the user."
         ctx.pending = {"name": name, "args": clean, "preview": what, "id": secrets.token_urlsafe(12)}
+        if ctx.cfg.get("lockdown") and s["risky"]:  # Lockdown can begin while the preview is being prepared.
+            ctx.pending = None
+            secure.audit("lockdown_blocked", {"skill": name})
+            return "Lockdown mode is active. Risky actions are disabled."
         ctx.on_pending(ctx.pending)
         return (f"NOT DONE YET. Waiting for the user's confirmation. Tell the user exactly what "
                 f"will happen: {what}. Then ask them to say yes or no.")
@@ -497,7 +501,8 @@ def system_status(ctx):
         return "psutil is not installed."
     parts = [f"CPU {psutil.cpu_percent(interval=0.5):.0f}%",
              f"memory {psutil.virtual_memory().percent:.0f}% used"]
-    disk = psutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\")
+    main_drive = os.environ.get("SystemDrive", "C:") + "\\" if os.name == "nt" else "/"
+    disk = psutil.disk_usage(main_drive)
     parts.append(f"{disk.free / 1e9:.0f} GB free on the main drive")
     bat = psutil.sensors_battery()
     if bat:
