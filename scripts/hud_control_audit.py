@@ -1178,9 +1178,7 @@ def audit(app, cfg, code, files, open_url):
         @check("Money Mode approvals", "review a made-up action, wrong passphrase, approve, deny",
                "complete action shown; only the owner passphrase approves it")
         def _():
-            passphrase = "synthetic audit passphrase"
-            with patch.object(owner_auth, "SCRYPT_N", 2**4):
-                owner_auth.enroll(passphrase)
+            passphrase = OWNER_PASSPHRASE  # One owner, set up by an earlier check.
             granted = dict(app.cfg.get("domain_permissions") or {})
             app.cfg["domain_permissions"] = {**granted, "finance": True}
             try:
