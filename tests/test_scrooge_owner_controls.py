@@ -57,10 +57,20 @@ def approved(fin, amount="8.00", action_type="pay_platform_fee", **extra):
         fin.mem, fin.cfg, request["id"], approve=True, owner_passphrase=fin.key, action_hash=request["action_hash"])
 
 
-def reserve(fin, amount="8.00", category="marketplace_fee", approval_id=None, **extra):
+ACTION = {"action_type": "pay_platform_fee", "recipient": "Shop", "platform": "shop"}
+
+
+def reserve(fin, amount="8.00", category="marketplace_fee", approval_id=None, project_id="", mem=None, **action):
+    spending = {"category": category, "project_id": project_id, "purpose": "test"}
+    approval_id = approval_id or approved(fin, amount, spending=spending)["id"]
     return business.reserve_spending(
-        fin.mem, fin.cfg, category=category, amount_usd=amount, purpose="test",
-        approval_id=approval_id or approved(fin, amount)["id"], **extra)
+        mem or fin.mem, fin.cfg, approval_id=approval_id, amount_usd=amount, **{**ACTION, "spending": spending, **action})
+
+
+def room(fin):
+    """What is used of the daily limit, and how many reservations exist."""
+    return (business.get_spending_limits(fin.mem, fin.cfg)["daily"]["spent_usd"],
+            fin.mem.db.execute("SELECT COUNT(*) FROM scrooge_spending").fetchone()[0])
 
 
 def freeze(fin, state="FINANCIAL_FREEZE"):
@@ -174,27 +184,188 @@ def test_a_reservation_needs_one_approval_for_exactly_this_amount(fin):
     limits(fin, daily="100", monthly="100", marketplace_fee="100")
     waiting = approvals.request_approval(fin.mem, fin.cfg, action_type="pay_platform_fee", recipient="Shop",
                                          platform="shop", financial_amount="8.00")
-    done = approved(fin, "8.00")["id"]
-    for approval_id, amount in (("apr-none", "8.00"), (waiting["id"], "8.00"), (done, "9.00")):
-        with pytest.raises(PermissionError, match="not approved exactly"):
+    done = approved(fin, "8.00", spending={"purpose": "test"})["id"]
+    for approval_id, amount, problem in (("apr-none", "8.00", "not found"), (waiting["id"], "8.00", "not approved"),
+                                         (done, "9.00", "cannot be reused")):
+        with pytest.raises(PermissionError, match=problem):
             reserve(fin, amount, approval_id=approval_id)
     reserve(fin, "8.00", approval_id=done)
-    with pytest.raises(PermissionError, match="already used"):
+    with pytest.raises(PermissionError, match="status='consumed'"):
         reserve(fin, "8.00", approval_id=done)
+    assert room(fin) == ("8.00", 1)
+
+
+DIFFERENT = {
+    "recipient": {"recipient": "Mallory"}, "platform": {"platform": "other"}, "action type": {"action_type": "purchase_software"},
+    "amount below": {"amount": "7.99"}, "amount above": {"amount": "8.01"}, "category": {"category": "advertising"},
+    "purpose": {"spending": {"purpose": "something else"}}, "default purpose": {"spending": None},
+    "project": {"project_id": "PROJECT"}, "data shared": {"data_shared": "address"}, "payload": {"payload": {"listing": 2}},
+}
+
+
+@pytest.mark.parametrize("difference", list(DIFFERENT))
+def test_only_the_exact_approved_action_can_reserve_and_a_refusal_uses_up_nothing(fin, difference):
+    limits(fin, **{name: "100" for name in ("daily", "monthly", "marketplace_fee", "advertising", "per_project", "software_subscription")})
+    project = business.create_project(fin.mem, fin.cfg, "Test", "100")["id"]
+    change = {key: project if value == "PROJECT" else value for key, value in DIFFERENT[difference].items()}
+    good = {"payload": {"listing": 1}}
+    approval_id = approved(fin, spending={"purpose": "test"}, **good)["id"]
+    for _ in range(2):
+        with pytest.raises(PermissionError, match="cannot be reused for a different action"):
+            reserve(fin, approval_id=approval_id, **{**good, **change})
+    assert room(fin) == ("0.00", 0) and approvals.get_approval(fin.mem, approval_id)["status"] == "approved"
+    done = reserve(fin, approval_id=approval_id, **good)
+    saved = fin.mem.db.execute("SELECT approval_id, action_hash, category, project_id, purpose FROM scrooge_spending").fetchone()
+    approval = approvals.get_approval(fin.mem, approval_id)
+    assert saved == (approval_id, approval["action_hash"], "marketplace_fee", "", "test") and approval["status"] == "consumed"
+    assert done["action_hash"] == approval["action_hash"] and room(fin) == ("8.00", 1)
+
+
+def test_the_owner_sees_what_the_money_is_for(fin):
+    project = business.create_project(fin.mem, fin.cfg, "Test", "100")["id"]
+    terms = {"category": "advertising", "project_id": project, "purpose": "One banner"}
+    approvals.request_approval(fin.mem, fin.cfg, **ACTION, financial_amount="8.00", spending=terms)
+    approvals.request_approval(fin.mem, fin.cfg, **ACTION, financial_amount="0.00")
+    shown = scrooge.dashboard_state(fin.mem, fin.cfg)["pending_approvals"]
+    assert sorted((item["action"]["spending"] for item in shown), key=len) == [{}, terms]
+    for bad in ({"category": "daily"}, {"category": "nothing"}, {"category": "per_project"}, {"purpose": "x" * 121},
+                {"purpose": "a\u202eb"}, {"other": "x"}, {"purpose": 5}, ["x"]):
+        with pytest.raises(ValueError):
+            approvals.request_approval(fin.mem, fin.cfg, **ACTION, financial_amount="8.00", spending=bad)
+    with pytest.raises(ValueError, match="spends nothing"):
+        approvals.request_approval(fin.mem, fin.cfg, **ACTION, financial_amount="0.00", spending=terms)
+
+
+def test_an_approval_for_spending_cannot_be_used_without_a_reservation(fin):
+    approval_id = approved(fin)["id"]
+    with pytest.raises(PermissionError, match="only together with a reservation"):
+        approvals.consume_approval(fin.mem, fin.cfg, approval_id, **ACTION, financial_amount="8.00")
+    assert approvals.get_approval(fin.mem, approval_id)["status"] == "approved"
+
+
+def test_a_changed_stored_action_is_refused(fin):
+    limits(fin, daily="100", monthly="100", marketplace_fee="100")
+    approval_id = approved(fin, spending={"purpose": "test"})["id"]
+    fin.mem.db.execute("UPDATE scrooge_approval_actions SET action_json=replace(action_json, 'Shop', 'Shoq')")
+    with pytest.raises(PermissionError, match="missing or was changed"):
+        reserve(fin, approval_id=approval_id)
+    assert room(fin) == ("0.00", 0)
+
+
+@pytest.mark.parametrize("step", ["approval used", "limits checked", "reservation saved"])
+def test_a_failure_at_any_step_changes_nothing(fin, step, monkeypatch):
+    """A crash in the middle must not leave a used approval without a reservation, or the other way round."""
+    limits(fin, daily="100", monthly="100", marketplace_fee="100")
+    approval_id = approved(fin, spending={"purpose": "test"})["id"]
+
+    def failing(*args):
+        raise RuntimeError("stopped here")
+    with monkeypatch.context() as patch:
+        if step == "approval used":
+            patch.setattr(business, "_rooms", failing)
+        elif step == "limits checked":
+            patch.setattr(business, "_today", lambda calls=[]: calls.append(1) or ("2027-01-02" if len(calls) < 2 else failing()))
+        else:
+            fin.mem.db.execute("CREATE TEMP TRIGGER stop AFTER INSERT ON scrooge_spending BEGIN SELECT RAISE(ABORT, 'stopped here'); END")
+        with pytest.raises(Exception, match="stopped here"):
+            reserve(fin, approval_id=approval_id)
+    assert not fin.mem.db.in_transaction
+    fin.mem.db.execute("DROP TRIGGER IF EXISTS stop")
+    assert room(fin) == ("0.00", 0) and approvals.get_approval(fin.mem, approval_id)["status"] == "approved"
+    assert reserve(fin, approval_id=approval_id)["status"] == "reserved"
+
+
+def test_a_limit_that_is_too_low_does_not_use_up_the_approval(fin):
+    approval_id = approved(fin, spending={"purpose": "test"})["id"]
+    with pytest.raises(PermissionError, match="Spending limit exceeded"):
+        reserve(fin, approval_id=approval_id)
+    limits(fin, daily="100", monthly="100", marketplace_fee="100")
+    reserve(fin, approval_id=approval_id)
+
+
+def test_one_approval_used_by_many_processes_at_once_counts_once(fin):
+    limits(fin, daily="100", monthly="100", marketplace_fee="100")
+    approval_id = approved(fin, spending={"purpose": "test"})["id"]
+    stores, results = [mem_mod.Memory() for _ in range(8)], []
+    gate = threading.Barrier(len(stores))
+
+    def run(store, number):
+        gate.wait()
+        try:  # Every second request asks for something that was not approved.
+            reserve(fin, approval_id=approval_id, mem=store, **({"recipient": "Mallory"} if number % 2 else {}))
+            results.append("wrong" if number % 2 else "ok")
+        except PermissionError:
+            results.append("refused")
+    for store in stores:
+        store.db.execute("PRAGMA busy_timeout=20000")
+    threads = [threading.Thread(target=run, args=(store, number)) for number, store in enumerate(stores)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    [store.db.close() for store in stores]
+    assert sorted(results) == ["ok"] + ["refused"] * 7 and room(fin) == ("8.00", 1)
+
+
+@pytest.mark.parametrize("stop", ["freeze", "freeze file", "lockdown", "expired", "revoked"])
+def test_a_stop_that_arrives_after_the_first_checks_still_wins(fin, stop, monkeypatch):
+    """The stop happens in the last moment before the transaction starts, in another process."""
+    limits(fin, daily="100", monthly="100", marketplace_fee="100")
+    approval_id = approved(fin, spending={"purpose": "test"})["id"]
+    other, real = mem_mod.Memory(), approvals._transaction
+
+    def late(mem):
+        if stop == "freeze":
+            breaker.trigger_freeze_or_kill(other, fin.cfg, state="FINANCIAL_FREEZE", reason="test")
+        elif stop == "freeze file":
+            breaker._freeze_file().write_text("test")
+        elif stop == "lockdown":
+            fin.cfg["lockdown"] = True
+        elif stop == "expired":
+            other.db.execute("UPDATE scrooge_approvals SET expires_at='2020-01-01T00:00:00Z'")
+        else:
+            other.db.execute("UPDATE scrooge_approvals SET status='revoked'")
+        other.db.commit()
+        return real(mem)
+    monkeypatch.setattr(approvals, "_transaction", late)
+    with pytest.raises(PermissionError, match="Scrooge is in" if stop in ("freeze", "freeze file", "lockdown") else stop):
+        reserve(fin, approval_id=approval_id)
+    other.db.close()
+    fin.cfg["lockdown"] = False
+    assert fin.mem.db.execute("SELECT COUNT(*) FROM scrooge_spending").fetchone()[0] == 0
+    assert fin.mem.db.execute("SELECT used_at FROM scrooge_approvals").fetchone()[0] is None
+
+
+def test_a_freeze_during_the_passphrase_check_stops_the_approval(fin, monkeypatch):
+    request = approvals.request_approval(fin.mem, fin.cfg, **ACTION, financial_amount="8.00")
+    monkeypatch.setattr(approvals.owner_auth, "require_owner", lambda *_: freeze(fin))
+    with pytest.raises(PermissionError, match="FINANCIAL_FREEZE"):
+        approvals.decide_approval(fin.mem, fin.cfg, request["id"], approve=True, owner_passphrase=fin.key,
+                                  action_hash=request["action_hash"])
+    assert approvals.get_approval(fin.mem, request["id"])["status"] != "approved"
+
+
+def test_a_database_from_an_earlier_preview_is_updated(fin):
+    """It has no action_hash, and a refused attempt left a released reservation in the way of its approval."""
+    limits(fin, daily="100", monthly="100", marketplace_fee="100")
+    approval_id = approved(fin, spending={"purpose": "test"})["id"]
+    fin.mem.db.execute("ALTER TABLE scrooge_spending DROP COLUMN action_hash")
+    fin.mem.db.execute("INSERT INTO scrooge_spending (id, approval_id, category, purpose, reserved_usd, status, day, created_at)"
+                       " VALUES ('spd-old', ?, 'marketplace_fee', 'test', '8.00', 'released', '2027-01-01', '')", (approval_id,))
+    fin.mem.db.commit()
+    reserve(fin, approval_id=approval_id)
+    assert room(fin) == ("8.00", 2)
 
 
 def test_simultaneous_reservations_cannot_pass_the_limit(fin):
     """Separate database connections, like two JARVIS processes."""
     limits(fin, daily="25", monthly="100", marketplace_fee="100")
-    ids = [approved(fin, "8.00")["id"] for _ in range(8)]
+    ids = [approved(fin, "8.00", spending={"purpose": "test"})["id"] for _ in range(8)]
     stores = [mem_mod.Memory() for _ in ids]
     gate, results = threading.Barrier(len(ids)), []
 
     def run(store, approval_id):
         gate.wait()
         try:
-            business.reserve_spending(store, fin.cfg, category="marketplace_fee", amount_usd="8.00", purpose="t",
-                                      approval_id=approval_id)
+            reserve(fin, approval_id=approval_id, mem=store)
             results.append("ok")
         except PermissionError as error:
             results.append("limit" if "'daily'" in str(error) else repr(error))
@@ -226,11 +397,17 @@ def test_supervised_workflow_counts_against_the_limits(fin):
         supervised(fin, approved(fin)["id"])
 
 
-def test_a_refused_workflow_frees_its_reservation(fin):
+def test_a_refused_workflow_leaves_the_approval_for_the_right_action(fin):
     limits(fin, daily="10", monthly="100", marketplace_fee="100")
-    with pytest.raises(PermissionError, match="cannot be reused"):
-        supervised(fin, approved(fin)["id"], payload={"other": True})
-    assert business.get_spending_limits(fin.mem, fin.cfg)["daily"]["spent_usd"] == "0.00"
+    approval_id = approved(fin)["id"]
+    for other in ({"payload": {"other": True}}, {"spending": {"category": "advertising"}}):
+        with pytest.raises(PermissionError, match="cannot be reused"):
+            supervised(fin, approval_id, **other)
+    assert room(fin) == ("0.00", 0)
+    supervised(fin, approval_id)
+    assert room(fin) == ("8.00", 1)
+    with pytest.raises(PermissionError, match="status='consumed'"):
+        supervised(fin, approval_id)
 
 
 def test_estimate_is_not_a_permission(fin):
@@ -525,6 +702,28 @@ def test_an_older_signed_policy_is_refused(policy):
         policy.load()
 
 
+@pytest.mark.parametrize("record", ["missing", "without this policy"])
+def test_a_signed_policy_needs_the_record_of_the_newest_revision(policy, record):
+    """Otherwise deleting that one file would bring an old, looser policy back."""
+    policy.update(policy.change, owner_passphrase=policy.key)
+    old = policy.file.read_bytes(), policy.sig.read_bytes()
+    policy.reset(owner_passphrase=policy.key)
+    policy.file.write_bytes(old[0])
+    policy.sig.write_bytes(old[1])
+    policy.index.unlink() if record == "missing" else policy.index.write_text("{}")
+    for _ in range(2):
+        with pytest.raises(PermissionError, match="record of the newest signed revision is missing"):
+            policy.load()
+    with pytest.raises(PermissionError):
+        policy.update(policy.change, owner_passphrase=policy.key)
+    policy.reset(owner_passphrase=policy.key)
+    policy.load()
+    policy.file.write_bytes(old[0])
+    policy.sig.write_bytes(old[1])
+    with pytest.raises(PermissionError, match="older policy"):
+        policy.load()
+
+
 def test_policies_cannot_be_swapped(fin):
     treasury.update_treasury_policy({"paid_data_budget": "3.00"}, owner_passphrase=fin.key)
     for end in ("json", "sig"):
@@ -573,11 +772,12 @@ def test_the_complete_action_is_stored_and_shown(fin):
     payload = {"file": "x" * 500, "options": {"public": True, "copies": 3}}
     request = approvals.request_approval(
         fin.mem, fin.cfg, action_type="upload_external_file", recipient="R" * 160, platform="P" * 120,
-        financial_amount="1.50", data_shared="D" * 300, risks="K" * 400, payload=payload)
+        financial_amount="1.50", data_shared="D" * 300, risks="K" * 400, payload=payload, spending={"purpose": "P" * 120})
     shown = scrooge.dashboard_state(fin.mem, fin.cfg)["pending_approvals"][0]
     assert shown["id"] == request["id"] and shown["complete"] is True
     assert shown["action"] == {"action_type": "upload_external_file", "recipient": "R" * 160, "platform": "P" * 120,
-                               "financial_amount": "1.50", "data_shared": "D" * 300, "risks": "K" * 400, "payload": payload}
+                               "financial_amount": "1.50", "data_shared": "D" * 300, "risks": "K" * 400, "payload": payload,
+                               "spending": {"category": "marketplace_fee", "project_id": "", "purpose": "P" * 120}}
 
 
 @pytest.mark.parametrize("extra", [{"recipient": "R" * 161}, {"platform": "P" * 121}, {"data_shared": "D" * 301},

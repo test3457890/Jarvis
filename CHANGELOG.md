@@ -2,6 +2,8 @@
 
 ## 2.0.0-rc2 (Development prerelease)
 
+- Unreleased (2027-01-02): a spending reservation now needs an approval for exactly the same action: type, recipient, platform, amount, shared data, details, category, project, and purpose. Using the approval and reserving the money happen together or not at all, so a refused attempt leaves the approval usable for the right action. Approvals show what the money is for. A signed policy without the record of the newest signed revision is refused until the owner resets it.
+
 - Unreleased (2027-01-01): Scrooge owner control. Approvals, spending limits, financial recovery, and policy changes need an owner passphrase that is set in a terminal. Spending adds up per day, month, category, and project, with atomic reservations. Freezes last until the owner ends them, also after restoring a backup. Policies need the owner's signature. Approvals show the complete action. The 30-day simulation no longer writes into real records. Cleaning an image keeps palette colours, transparency, and orientation. Outreach approvals show the whole message. Everything stays local and simulated.
 
 - Unreleased (2027-01-01): an expired approval can no longer reserve money, moving the clock forward while JARVIS runs does not start a new limit period, approval details are removed 30 days after they expire, and on macOS and Linux only your user can read the database and its backups.

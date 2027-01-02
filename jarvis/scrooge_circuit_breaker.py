@@ -111,7 +111,14 @@ def release(mem, target_state: str, seen_incident: int) -> None:
 
 def require_not_frozen(mem, cfg: dict[str, Any] | None = None) -> None:
     """Raise while a freeze, a lockdown, or an unfinished recovery is active."""
-    current = get_circuit_state(mem, cfg)
+    init_db(mem)
+    with mem._lock:
+        require_not_frozen_now(mem.db, cfg)
+
+
+def require_not_frozen_now(db, cfg: dict[str, Any] | None = None) -> None:
+    """The same check for code that already holds the database, so that no freeze can start in between."""
+    current = _read_state(db, cfg)
     if current["kill_switch_active"] or current["state"] in BLOCKED_EXECUTION_STATES:
         raise PermissionError(
             f"Blocked: Scrooge is in {current['state']}. Only the owner can end this, with Financial Recovery.")
@@ -146,9 +153,13 @@ def init_db(mem) -> None:
 def get_circuit_state(mem, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     init_db(mem)
     with mem._lock:
-        row = mem.db.execute(
-            "SELECT state, kill_switch_active, incident_reason, updated_at FROM scrooge_circuit_state WHERE id=1"
-        ).fetchone()
+        return _read_state(mem.db, cfg)
+
+
+def _read_state(db, cfg: dict[str, Any] | None) -> dict[str, Any]:
+    row = db.execute(
+        "SELECT state, kill_switch_active, incident_reason, updated_at FROM scrooge_circuit_state WHERE id=1"
+    ).fetchone()
     state, ks_db, reason, updated = row
     ks_file = _kill_file().exists()
     if state not in CIRCUIT_STATES or ks_file or (cfg and cfg.get("lockdown")):
