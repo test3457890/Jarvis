@@ -6,7 +6,7 @@
   1. Local USB `adb reverse tcp:8765 tcp:8765` (Android developer/local testing), OR
   2. An authenticated, encrypted private mesh VPN (WireGuard / Tailscale) behind a local TLS reverse proxy.
 - **Pairing Protocol (`jarvis/companion.py`):**
-  1. Desktop user enables companion pairing in Setup and generates a single-use 6-digit pairing code (120-second TTL).
+  1. Desktop user enables companion pairing in Setup, enters the owner passphrase, and generates a single-use 6-digit pairing code (120-second TTL).
   2. Mobile app submits the pairing code + device name + platform (`android` / `ios`).
   3. Jarvis issues a 256-bit bearer token and stores ONLY its SHA-256 hash in `memory.db` (`paired_devices` table).
   4. Instant per-device revocation from Desktop HUD immediately invalidates the device token.

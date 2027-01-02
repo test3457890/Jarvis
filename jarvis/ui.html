@@ -47,6 +47,7 @@
   #activity-timeline { padding:8px 16px; overflow:auto; max-height:40vh; }
   #connections-panel { padding:8px 16px; overflow:auto; max-height:40vh; }
   #sentinel-panel { padding:8px 16px; overflow:auto; max-height:40vh; border-top:1px solid var(--line); }
+  #recovery-form input, #recovery-form select { width:100%; box-sizing:border-box; }
   #sentinel-panel summary { color:var(--cyan2); cursor:pointer; font-weight:600; }
   body[data-mode=talk] #sentinel-panel { display:none; }
   #mic-meter-wrap { width:100%; height:6px; background:rgba(79,216,255,.12); border-radius:3px; overflow:hidden; margin-top:4px; }
@@ -60,8 +61,8 @@
   #provider-status { overflow-wrap:anywhere; }
   #setup-form label { display:grid; gap:6px; min-width:0; }
   #setup-form input[type=number] { width:100%; min-width:0; max-width:100%; box-sizing:border-box; }
-  #setup-panel button, #sentinel-panel button, #connections-panel button, #knowledge button { max-width:100%; white-space:normal; }
-  #feed-sub-form, #mcp-add-form, #project-form { display:grid; gap:6px; min-width:0; padding:8px 0; }
+  #setup-panel button, #sentinel-panel button, #sentinel-panel select, #connections-panel button, #knowledge button { max-width:100%; white-space:normal; }
+  #feed-sub-form, #mcp-add-form, #project-form, #recovery-form { display:grid; gap:6px; min-width:0; padding:8px 0; }
   #feed-sub-form input, #mcp-add-form input, #project-form input, #conv-search-input, #workflow-filter { width:100%; min-width:0; max-width:100%; box-sizing:border-box; }
   #setup-folders { min-width:0; width:100%; box-sizing:border-box; padding:8px; font:inherit;
     color:var(--text); background:var(--panel); border:1px solid var(--line2); }
@@ -342,6 +343,7 @@
 </head>
 <body data-state="idle" data-theme="__JARVIS_THEME__" data-mode="__JARVIS_MODE__" data-view="__JARVIS_VIEW__">
 <a class="skip-link" href="#q">Skip to message</a>
+<p id="signed-out" role="alert" style="position:fixed;top:0;left:0;right:0;z-index:9999;margin:0;padding:12px 16px;text-align:center;background:#fff;color:#111;border-bottom:3px solid #b00020" hidden></p>
 <div class="grid"></div>
 <div id="boot"><pre id="bootlog"></pre></div>
 <section id="ambient-view" aria-label="Ambient assistant view">
@@ -425,7 +427,7 @@
       <button type="button" data-panel="audit-ops-panel">Audit &amp; Undo</button><button type="button" data-panel="runs-panel">Runs &amp; Monitors</button>
       <button type="button" data-panel="pro-geo-panel">Pro &amp; Geospatial</button><button type="button" data-panel="planner">Plan</button>
       <button type="button" data-panel="knowledge">Research</button><button type="button" data-panel="workflows">Workflows</button>
-      <button type="button" data-panel="connections-panel">Connections</button><button type="button" data-panel="sentinel-panel">Sentinel</button>
+      <button type="button" data-panel="connections-panel">Connections</button><button type="button" data-panel="sentinel-panel">Sentinel</button><button type="button" data-panel="notifications-panel">Connect</button>
       <button type="button" data-panel="arbiter-panel">Arbiter</button><button type="button" data-panel="mesh-panel">Mesh &amp; Guardrail</button><button type="button" data-panel="setup-panel">Setup</button>
     </nav>
     <div class="chat-tools">
@@ -836,11 +838,38 @@
       <div class="ng-table-wrap"><table class="ng-table" id="vs-packs-table"><thead><tr><th scope="col">Optional Voice Pack</th><th scope="col">License</th><th scope="col">Est. Size</th><th scope="col">Status</th></tr></thead><tbody></tbody></table></div>
     </details>
     <details id="sentinel-panel" name="assistant-tools">
-      <summary>Sentinel security &amp; MCP</summary>
-      <p class="hint">Defensive local security posture check, Finance/Health permission boundaries, and local stdio MCP server approvals. Nothing runs without explicit approval.</p>
-      <button id="sentinel-refresh" type="button">Run local security audit</button>
+      <summary>Sentinel Privacy Shield &amp; MCP</summary>
+      <p class="hint">Defensive local security verification, identity protection, breach intelligence, digital footprint tracking, isolated vault status, GitHub privacy scanner, and incident containment. Sensitive identifiers are redacted by default; nothing runs without explicit owner authorization.</p>
+      <div class="memory-actions" style="margin-bottom:8px;flex-wrap:wrap;gap:6px">
+        <button id="sentinel-refresh" type="button">Run local security audit</button>
+        <button id="sentinel-shield-refresh" type="button">Refresh Privacy Shield</button>
+        <button id="sentinel-github-scan" type="button">Scan local Git privacy</button>
+        <button id="sentinel-vault-lock" type="button">Lock Identity Vault</button>
+        <button id="sentinel-kill-switch" type="button" style="border-color:var(--warn,#ff6b6b);color:var(--warn,#ff6b6b)">Security Kill Switch (Lockdown)</button>
+      </div>
       <div id="sentinel-status" role="status" class="hint"></div>
       <div id="sentinel-list"></div>
+      <section id="owner-recovery" aria-labelledby="owner-recovery-title">
+        <h4 id="owner-recovery-title" style="margin:12px 0 4px">Owner Recovery</h4>
+        <p id="recovery-status" role="status" class="hint">Checking for an incident...</p>
+        <form id="recovery-form" hidden>
+          <label id="recovery-target-row">Next step <select id="recovery-target"></select></label>
+          <label>Reason<input id="recovery-reason" maxlength="200" placeholder="What you checked" required></label>
+          <label>Owner passphrase<input id="recovery-passphrase" type="password" autocomplete="off" maxlength="200" required></label>
+          <button>Check passphrase</button>
+        </form>
+        <div id="recovery-confirm" hidden>
+          <p id="recovery-change"></p>
+          <button id="recovery-apply" type="button">Confirm this change</button>
+          <button id="recovery-cancel" type="button">Cancel</button>
+        </div>
+      </section>
+      <h4 style="margin:12px 0 4px">Sentinel Privacy Shield Overview (Redacted)</h4>
+      <div id="sentinel-shield-summary" class="hint">Click "Refresh Privacy Shield" to inspect identity protection, vault status, monitoring coverage, incidents, remote devices, and GitHub hardening.</div>
+      <div id="sentinel-shield-details" class="hint"></div>
+      <h4 style="margin:12px 0 4px">Local GitHub Privacy Findings</h4>
+      <div id="sentinel-github-results" class="hint">No local workspace privacy scan run in this session yet.</div>
+      <h4 style="margin:12px 0 4px">Local MCP Servers</h4>
       <button id="mcp-refresh" type="button">Review MCP servers</button>
       <form id="mcp-add-form">
         <label>MCP server ID<input id="mcp-id" maxlength="40" placeholder="my-local-mcp" required></label>
@@ -851,6 +880,39 @@
       </form>
       <div id="mcp-status" role="status" class="hint"></div>
       <div id="mcp-list" class="hint"></div>
+    </details>
+    <details id="notifications-panel" name="assistant-tools">
+      <summary>JARVIS Connect: Notifications</summary>
+      <p class="hint">Centralized outbound-only notification gateway shared by Sentinel, Scrooge, TUKI, Watchdog, PC Health, JARVIS, and Arbiter. Defaults to local desktop notifications; paid budgets default to $0.00; incoming commands are blocked. Messages to outside services use fixed wording only. The details of an alert stay on this computer.</p>
+      <div class="memory-actions" style="margin-bottom:8px;flex-wrap:wrap;gap:6px">
+        <button id="connect-refresh" type="button">Refresh Connect status</button>
+        <button id="connect-send-test" type="button">Send local desktop test</button>
+        <button id="connect-disable-all" type="button" style="border-color:var(--warn,#ff6b6b);color:var(--warn,#ff6b6b)">Disable all external notifications</button>
+      </div>
+      <div id="connect-status" role="status" class="hint"></div>
+      <label>Owner passphrase, needed to enable a provider or add an outside recipient<input id="connect-passphrase" type="password" autocomplete="off" maxlength="200"></label>
+      <h4 style="margin:10px 0 4px">Notification Providers (Payment, Auth &amp; Live-Verification Status)</h4>
+      <div id="connect-providers-list" class="hint"></div>
+      <h4 style="margin:10px 0 4px">Verified Recipients &amp; Revocation</h4>
+      <form id="connect-recipient-form" style="margin-bottom:6px">
+        <label>Provider <select id="connect-rcpt-provider"><option value="local_desktop">Local desktop</option><option value="telegram_bot">Telegram Bot API</option><option value="ntfy_authenticated">Authenticated ntfy</option><option value="approved_email">Approved Email (SMTP)</option><option value="whatsapp_cloud">WhatsApp Business Cloud API (Paid)</option><option value="authorized_sms">Authorized SMS / Twilio (Paid)</option></select></label>
+        <label>Label<input id="connect-rcpt-label" maxlength="60" placeholder="Owner phone or email" required></label>
+        <label>Private destination<input id="connect-rcpt-dest" maxlength="200" placeholder="+15550109999, chat_id, email, or https://ntfy.example/private-topic" required></label>
+        <button type="submit">Register recipient</button>
+      </form>
+      <div id="connect-recipients-list" class="hint"></div>
+      <h4 style="margin:10px 0 4px">Assistant Notification Permissions</h4>
+      <div id="connect-assistants-list" class="hint"></div>
+      <h4 style="margin:10px 0 4px">Quiet Hours</h4>
+      <form id="connect-quiet-form" style="margin-bottom:6px">
+        <label><input id="connect-quiet-enabled" type="checkbox"> Enable quiet hours</label>
+        <label>Start hour (0-23)<input id="connect-quiet-start" type="number" min="0" max="23" value="22"></label>
+        <label>End hour (0-23)<input id="connect-quiet-end" type="number" min="0" max="23" value="7"></label>
+        <label><input id="connect-quiet-critical" type="checkbox" checked> Allow Critical alerts during quiet hours</label>
+        <button type="submit">Save quiet hours</button>
+      </form>
+      <h4 style="margin:10px 0 4px">Delivery History (Queued / Accepted / Delivered / Failed / Unverified)</h4>
+      <div id="connect-history-list" class="hint"></div>
     </details>
     <details id="arbiter-panel" name="assistant-tools">
       <summary>Arbiter hub, Opensky &amp; Video Connector</summary>
@@ -1069,10 +1131,20 @@
   </form>
 </dialog>
 <script>
-const KEY = "__JARVIS_KEY__";
+const KEY = "__JARVIS_KEY__" || sessionStorage.getItem('jarvis-key') || '';
+sessionStorage.setItem('jarvis-key', KEY);  // Kept for this tab only, so a reload stays signed in.
+if (location.pathname !== '/') history.replaceState(null, '', '/');
 const H = {'Content-Type':'application/json', 'X-Jarvis-Key':KEY};
 const $ = id => document.getElementById(id);
-const api = (path, body) => fetch(path, body === undefined ? {headers:H} : {method:'POST', headers:H, body:JSON.stringify(body)}).then(r => r.json());
+const api = (path, body) => fetch(path, body === undefined ? {headers:H} : {method:'POST', headers:H, body:JSON.stringify(body)}).then(async r => {
+  const data = await r.json();
+  if (data.error === 'forbidden') {
+    data.error = 'This page is not signed in. Open Jarvis again from its shortcut, or run "python -m jarvis open" in a terminal.';
+    $('signed-out').textContent = data.error;
+    $('signed-out').hidden = false;
+  }
+  return data;
+});
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
 
 // ---- boot sequence
@@ -1176,6 +1248,7 @@ function setToggles(st) {
   $('record-voice').disabled = !st.voice_available || !st.mic_on;
   $('t-lock').classList.toggle('lock-on', !!st.lockdown);
   $('t-lock').textContent = st.lockdown ? 'Lockdown ON' : 'Lockdown';
+  $('t-lock').title = st.incident ? 'Sentinel is containing an incident. Use Owner Recovery in the Sentinel panel.' : '';
   if (st.model) $('model').textContent = st.model;
   if (st.pending !== undefined) setPending(st.pending);
 }
@@ -1208,6 +1281,7 @@ es.onmessage = e => {
       'Reply ' + ev.data.response_seconds.toFixed(2) + 's';
   }
   else if (ev.kind === 'system') add('system', ev.data);
+  else if (ev.kind === 'notification') add('system', `${ev.data.title}: ${ev.data.body}`);
   else if (ev.kind === 'toggles') setToggles(ev.data);
   else if (ev.kind === 'pending') {
     if (ev.data) setPending(ev.data);
@@ -1854,8 +1928,14 @@ $('t-temp').onclick = () => api('/api/toggle', {what:'temporary_chat'}).then(st 
   add('system', st.temporary_chat ? 'Temporary chat ON: messages in this session are not saved to history.' : 'Temporary chat OFF: conversation history saving resumed.');
 });
 $('t-mic').onclick = () => api('/api/toggle', {what:'mic'}).then(setToggles);
-$('t-lock').onclick = () => api('/api/toggle', {what:'lockdown'}).then(setToggles);
-$('t-internet').onclick = () => api('/api/toggle', {what:'internet'}).then(setToggles);
+for (const [button, what] of [['t-lock', 'lockdown'], ['t-internet', 'internet']]) {
+  $(button).onclick = async () => {
+    try {
+      const st = await api('/api/toggle', {what});
+      if (st.error) add('system', st.error); else setToggles(st);
+    } catch { add('system', 'The setting could not be changed.'); }
+  };
+}
 async function answerPending(yes) {
   if (!pendingId) return;
   const id = pendingId;
@@ -2305,19 +2385,337 @@ $('audio-devices-refresh').onclick = async () => {
       : 'Audio device query unavailable (install sounddevice to inspect microphones and speakers).';
   } catch (error) { $('audio-devices-list').textContent = error.message || 'Could not list audio devices.'; }
 };
+function _sentinelBadgeStyle(chk) {
+  const level = chk.verification_level || 'unverified_protection';
+  if (chk.status === 'fail') return 'color:#ff6b6b;font-weight:700';
+  if (chk.status === 'warn') return 'color:#f5b041;font-weight:600';
+  if (chk.status === 'pass' && (level === 'tested_enforcement' || level === 'observed_runtime_state')) {
+    return 'color:#52d68a;font-weight:600';
+  }
+  // Never display green indicators for configured-only or unverified protections.
+  return 'color:#a9b4c4;font-weight:600';
+}
 $('sentinel-refresh').onclick = async () => {
   try {
     const report = await api('/api/security');
     if (report.error) throw new Error(report.error);
     $('sentinel-list').replaceChildren();
-    $('sentinel-status').textContent = `${report.checks.length} defensive checks completed.`;
+    const verifiedCount = (report.checks || []).filter(c => c.status === 'pass' && c.verification_level !== 'configured_policy').length;
+    $('sentinel-status').textContent = `${report.checks.length} security checks completed (${verifiedCount} verified with runtime/enforcement evidence).`;
     for (const chk of report.checks) {
       const row = el('div', 'memory-row');
-      row.appendChild(el('span', '', `[${chk.status.toUpperCase()}] ${chk.label}`));
+      const badge = el('span', '', `[${String(chk.status || 'unknown').toUpperCase().replace(/_/g, ' ')} · ${String(chk.verification_level || 'unverified').replace(/_/g, ' ')}] ${chk.label}`);
+      badge.setAttribute('style', _sentinelBadgeStyle(chk));
+      row.appendChild(badge);
       row.appendChild(el('span', 'hint', chk.detail));
       $('sentinel-list').appendChild(row);
     }
   } catch (error) { $('sentinel-status').textContent = error.message || 'Could not run security audit.'; }
+};
+const STATE_WORDS = { RECOVERY_REVIEW: 'Recovery review', NORMAL: 'Normal', MONITORING: 'Monitoring' };
+let recoveryToken = null;
+function closeRecovery() {
+  recoveryToken = null;
+  $('recovery-passphrase').value = '';
+  $('recovery-confirm').hidden = true;
+}
+function showRecovery(inc, owner) {
+  closeRecovery();
+  const form = $('recovery-form'), status = $('recovery-status'), target = $('recovery-target');
+  form.hidden = true;
+  if (!inc.containment_active) {
+    status.textContent = owner.set_up ? 'No incident is active.' : `No incident is active. No owner passphrase is set up yet. ${owner.setup_hint}`;
+    return;
+  }
+  const review = inc.state === 'RECOVERY_REVIEW' && inc.state_file_integrity_ok;
+  const problem = inc.state_file_integrity_ok ? `Incident state: ${inc.state}. ${inc.reason || ''}` : 'The incident records are damaged or do not match, so JARVIS stays locked down.';
+  if (!owner.set_up) { status.textContent = `${problem} ${owner.setup_hint} Then refresh this panel.`; return; }
+  const wait = owner.locked_for_seconds ? ` Too many wrong passphrases. Try again in ${owner.locked_for_seconds} seconds.` : '';
+  status.textContent = `${problem} ${review ? 'Step 2 of 2: end the incident. Lockdown stays on until you turn it off.' : 'Step 1 of 2: start the recovery review.'}${wait}`;
+  target.replaceChildren(...(review ? ['NORMAL', 'MONITORING'] : ['RECOVERY_REVIEW']).map(name => {
+    const option = el('option', '', STATE_WORDS[name]); option.value = name; return option;
+  }));
+  form.hidden = false;
+}
+$('recovery-form').onsubmit = async ev => {
+  ev.preventDefault();
+  const passphrase = $('recovery-passphrase').value;
+  closeRecovery();
+  try {
+    const r = await api('/api/sentinel-shield', { action: 'owner_recovery_check', owner_passphrase: passphrase, target_state: $('recovery-target').value });
+    if (r.error) throw new Error(r.error);
+    recoveryToken = { token: r.recovery_token, target: r.to_state, reason: $('recovery-reason').value };
+    $('recovery-change').textContent = `Passphrase accepted. Change the incident state from ${r.from_state} to ${r.to_state}? Reason: ${recoveryToken.reason}`;
+    $('recovery-confirm').hidden = false;
+    $('recovery-apply').focus();
+  } catch (error) { $('recovery-status').textContent = error.message || 'The passphrase could not be checked.'; }
+};
+$('recovery-cancel').onclick = () => { closeRecovery(); $('recovery-status').textContent = 'Nothing was changed.'; };
+$('recovery-apply').onclick = async () => {
+  const step = recoveryToken;
+  closeRecovery();
+  if (!step) return;
+  try {
+    const r = await api('/api/sentinel-shield', { action: 'transition_incident', target_state: step.target, reason: step.reason, recovery_token: step.token });
+    if (r.error) throw new Error(r.error);
+    $('recovery-reason').value = '';
+    await loadSentinelShield();
+    if (!r.containment_active) $('recovery-status').textContent = 'The incident is closed. Lockdown is still on. Use the Lockdown button when you are ready.';
+  } catch (error) { $('recovery-status').textContent = error.message || 'The change could not be made.'; }
+};
+$('sentinel-panel').addEventListener('toggle', () => { if ($('sentinel-panel').open) loadSentinelShield(); else closeRecovery(); });
+async function loadSentinelShield() {
+  try {
+    const snap = await api('/api/sentinel-shield');
+    if (snap.error) throw new Error(snap.error);
+    showRecovery(snap.incident_state || {}, snap.owner_sign_in || {});
+    const idp = snap.identity_protection || {};
+    const cov = snap.monitoring_coverage || {};
+    const inc = snap.incident_state || {};
+    const vault = snap.vault_status || {};
+    const rem = snap.remote_devices || {};
+    const cred = snap.credential_security || {};
+    const gh = snap.github_hardening || {};
+    const sc = snap.supply_chain || {};
+    const pendingCount = (snap.pending_approvals || []).filter(a => a.status === 'pending').length;
+    $('sentinel-shield-summary').textContent =
+      `State: ${inc.state || 'NORMAL'} | Monitoring: ${cov.coverage || 'disabled'} (last OK: ${cov.last_successful_check || 'never'}) | ` +
+      `Identities: ${idp.monitored_count || 0} (redacted) | Breaches: ${(snap.recent_breach_findings || []).length} | ` +
+      `Removal requests: ${(snap.removal_requests || []).length} | Vault: ${vault.initialized ? (vault.locked ? 'Locked' : 'Unlocked') : 'Not initialized'} (${(vault.backend || {}).backend || 'none'}) | ` +
+      `Remote devices: ${(rem.devices || []).filter(d => !d.revoked && !d.expired).length} (${rem.enabled ? 'enabled' : 'disabled'}) | Pending approvals: ${pendingCount}`;
+    const box = $('sentinel-shield-details');
+    box.replaceChildren();
+    const sections = [
+      ['Monitoring Coverage & Outages', `${cov.coverage || 'disabled'} · Outages: ${cov.total_outages || 0} · Missed checks: ${cov.total_missed_checks || 0}. ${cov.honesty_notice || ''}`],
+      ['Credential & Session Security', `OS Backend: ${(cred.os_backend || {}).backend || 'none'} (available=${Boolean((cred.os_backend || {}).available)}) · HUD Session TTL: ${cred.session_ttl_seconds || 0}s · Active HUD sessions: ${cred.active_hud_sessions || 0} · Policy hash: ${cred.policy_fingerprint || 'n/a'}`],
+      ['Account & GitHub Hardening', `${(gh.checklist || []).length} hardening controls tracked · Supply-chain checks: ${(sc.checks || []).length} audited · Auto account changes prohibited.`],
+      ['Recent Breach Findings (Redacted)', (snap.recent_breach_findings || []).length ? (snap.recent_breach_findings || []).slice(0, 5).map(b => `${b.source} (${b.breach_date}) [${b.confidence} · ${b.status}]`).join(' | ') : 'No breach findings recorded.'],
+      ['Digital Footprint & Removal Requests', (snap.removal_requests || []).length ? (snap.removal_requests || []).slice(0, 5).map(r => `${r.target_site} (${r.workflow_type}: ${r.status})`).join(' | ') : 'No active removal requests.'],
+      ['Security Incidents & Kill Switch', `Current state: ${inc.state || 'NORMAL'} · Lockdown: ${Boolean((snap.kill_switch || {}).lockdown_active)} · Auto-reset prohibited; owner recovery required. · Protected evidence files: ${snap.evidence_files || 0}`],
+    ];
+    for (const [heading, detail] of sections) {
+      const row = el('div', 'memory-row');
+      row.appendChild(el('span', '', heading));
+      row.appendChild(el('span', 'hint', detail));
+      box.appendChild(row);
+    }
+  } catch (error) {
+    $('sentinel-shield-summary').textContent = error.message || 'Could not load Sentinel Privacy Shield status.';
+  }
+}
+$('sentinel-shield-refresh').onclick = loadSentinelShield;
+$('sentinel-github-scan').onclick = async () => {
+  try {
+    $('sentinel-github-results').textContent = 'Running local Git privacy scan (zero data transmitted)...';
+    const r = await api('/api/sentinel-shield', { action: 'github_privacy_scan' });
+    if (r.error) throw new Error(r.error);
+    $('sentinel-github-results').textContent =
+      `Scanned ${r.scanned_files} file(s) in ${r.workspace}: ${r.finding_count} finding(s), staged blocked=${Boolean(r.staged_commit_blocked)}, ` +
+      `history findings=${r.history_findings_count || 0}. ` +
+      ((r.scan_errors || []).length ? `Not checked because git could not answer: ${r.scan_errors.join(', ').replace(/_/g, ' ')}. ` : '') + (r.gitignore_warning || '');
+  } catch (error) {
+    $('sentinel-github-results').textContent = error.message || 'Could not run GitHub privacy scan.';
+  }
+};
+$('sentinel-vault-lock').onclick = async () => {
+  try {
+    const r = await api('/api/sentinel-shield', { action: 'vault_lock' });
+    if (r.error) throw new Error(r.error);
+    $('sentinel-status').textContent = 'Identity Vault locked.';
+    loadSentinelShield();
+  } catch (error) {
+    $('sentinel-status').textContent = error.message || 'Could not lock Identity Vault.';
+  }
+};
+$('sentinel-kill-switch').onclick = async () => {
+  if (!window.confirm('Activate Sentinel Security Kill Switch (Lockdown, pause external ops, lock vault, revoke pending approvals)?')) return;
+  try {
+    const r = await api('/api/sentinel-shield', { action: 'kill_switch', reason: 'Owner activated HUD Security Kill Switch' });
+    if (r.error) throw new Error(r.error);
+    $('sentinel-status').textContent = `Security Kill Switch active: state=${r.state}. Every open page was signed out. Open Jarvis again, then use Owner Recovery here.`;
+  } catch (error) {
+    $('sentinel-status').textContent = error.message || 'Could not activate Security Kill Switch.';
+  }
+};
+function takePassphrase() {
+  const value = $('connect-passphrase').value;
+  $('connect-passphrase').value = '';
+  return value;
+}
+async function connectAction(payload, done) {
+  let message;
+  try {
+    const r = await api('/api/notifications', payload);
+    if (r.error) throw new Error(r.error);
+    message = done(r);
+  } catch (error) { message = error.message || 'The Connect request failed.'; }
+  // Reloading the panel rewrites the status line, so the result is shown after it.
+  await loadConnectNotifications();
+  $('connect-status').textContent = message;
+}
+async function loadConnectNotifications() {
+  try {
+    const st = await api('/api/notifications');
+    if (st.error) throw new Error(st.error);
+    $('connect-status').textContent =
+      `Default: ${st.default_provider} | External: ${st.external_enabled ? 'enabled' : 'disabled'} | ` +
+      `Outbound-only (inbound commands blocked) | Offline: ${Boolean(st.offline_mode)} | Lockdown: ${Boolean(st.lockdown)}. ${st.honesty_notice || ''}`;
+    $('connect-quiet-enabled').checked = Boolean(st.quiet_hours_enabled);
+    if (Array.isArray(st.quiet_hours) && st.quiet_hours.length === 2) {
+      $('connect-quiet-start').value = String(st.quiet_hours[0]);
+      $('connect-quiet-end').value = String(st.quiet_hours[1]);
+    }
+    $('connect-quiet-critical').checked = Boolean(st.quiet_hours_allow_critical);
+
+    const pBox = $('connect-providers-list');
+    pBox.replaceChildren();
+    for (const p of st.providers || []) {
+      const row = el('div', 'memory-row');
+      const flags = [
+        p.requires_payment ? `Paid (budget $${Number(p.monthly_budget_usd || 0).toFixed(2)}, spent $${Number(p.spent_this_month_usd || 0).toFixed(4)})` : 'No per-msg fee',
+        p.requires_api_token ? 'API token' : 'No token',
+        p.requires_business_account ? 'Business account' : '',
+        p.requires_hosted_service ? 'Hosted service' : 'Local',
+        p.live_test_verified ? 'LIVE VERIFIED' : 'UNVERIFIED',
+      ].filter(Boolean).join(' · ');
+      row.appendChild(el('span', '', `${p.name} [${p.enabled ? 'Enabled' : 'Disabled'}]`));
+      row.appendChild(el('span', 'hint', `${flags}. ${p.pricing_note || ''}`));
+      if (p.external) {
+        const btn = el('button', '', p.enabled ? 'Disable' : 'Enable');
+        btn.type = 'button';
+        btn.onclick = async () => {
+          const r = await api('/api/notifications', { action: 'configure_provider', provider: p.id, enabled: !p.enabled, owner_passphrase: takePassphrase() });
+          if (r.error) $('connect-status').textContent = r.error; else loadConnectNotifications();
+        };
+        row.appendChild(btn);
+      }
+      pBox.appendChild(row);
+    }
+
+    const rBox = $('connect-recipients-list');
+    rBox.replaceChildren();
+    const rcpts = st.recipients || [];
+    if (!rcpts.length) {
+      rBox.textContent = 'No external recipients registered. Local desktop notifications remain active.';
+    } else {
+      for (const rc of rcpts) {
+        const row = el('div', 'memory-row');
+        const stateTag = rc.revoked ? 'REVOKED' : (rc.verified ? (rc.live_test_succeeded ? 'VERIFIED · TESTED' : 'VERIFIED · UNTESTED') : 'UNVERIFIED');
+        row.appendChild(el('span', '', `${rc.label} (${rc.provider}) · ${rc.masked_destination} [${stateTag}]`));
+        if (!rc.revoked) {
+          const revBtn = el('button', '', 'Revoke');
+          revBtn.type = 'button';
+          revBtn.onclick = () => connectAction({ action: 'revoke_recipient', recipient_id: rc.id }, () => 'Recipient revoked.');
+          row.appendChild(revBtn);
+          const codeStep = (label, action, length) => {
+            const code = el('input', '');
+            code.autocomplete = 'off';
+            code.maxLength = length;
+            code.setAttribute('aria-label', `${label} for ${rc.label}`);
+            const btn = el('button', '', label);
+            btn.type = 'button';
+            btn.onclick = () => connectAction({ action, recipient_id: rc.id, code: code.value }, () => 'Code confirmed.');
+            row.append(code, btn);
+          };
+          if (!rc.verified) codeStep('Confirm pairing code', 'verify_recipient', 6);
+          else {
+            const testBtn = el('button', '', 'Send live test');
+            testBtn.type = 'button';
+            testBtn.onclick = () => {
+              if (!window.confirm(`Send one real test message to ${rc.masked_destination}? A paid provider may charge for it.`)) return;
+              connectAction({ action: 'send_test', manual_approval: true, provider: rc.provider, recipient_id: rc.id },
+                r => `Live test: ${r.status} (${r.detail}) Enter the code from that message to approve this recipient.`);
+            };
+            row.appendChild(testBtn);
+            if (rc.live_test_waiting) codeStep('Confirm received code', 'confirm_live_test', 12);
+          }
+        }
+        rBox.appendChild(row);
+      }
+    }
+
+    const aBox = $('connect-assistants-list');
+    aBox.replaceChildren();
+    for (const asst of st.assistants || []) {
+      const row = el('div', 'memory-row');
+      row.appendChild(el('span', '', `${asst.id.toUpperCase()} (${asst.enabled ? 'Allowed' : 'Muted'})`));
+      row.appendChild(el('span', 'hint', asst.scope));
+      const toggleBtn = el('button', '', asst.enabled ? 'Mute' : 'Allow');
+      toggleBtn.type = 'button';
+      toggleBtn.onclick = async () => {
+        const r = await api('/api/notifications', { action: 'configure_assistant', assistant: asst.id, enabled: !asst.enabled });
+        if (r.error) $('connect-status').textContent = r.error; else loadConnectNotifications();
+      };
+      row.appendChild(toggleBtn);
+      aBox.appendChild(row);
+    }
+
+    const hBox = $('connect-history-list');
+    hBox.replaceChildren();
+    const hist = st.history || [];
+    if (!hist.length) {
+      hBox.textContent = 'No notifications recorded yet.';
+    } else {
+      for (const h of hist.slice(0, 15)) {
+        const row = el('div', 'memory-row');
+        row.appendChild(el('span', '', `[${String(h.status || 'unverified').toUpperCase()}] ${h.assistant} · ${h.provider} · ${h.priority}`));
+        row.appendChild(el('span', 'hint', `${h.ts} · ${h.title} (${h.detail})${h.sent_text ? ` · Sent: ${h.sent_text}` : ''}`));
+        hBox.appendChild(row);
+      }
+    }
+  } catch (error) {
+    $('connect-status').textContent = error.message || 'Could not load JARVIS Connect status.';
+  }
+}
+$('connect-refresh').onclick = loadConnectNotifications;
+$('connect-disable-all').onclick = async () => {
+  if (!window.confirm('Disable all external notifications and revert to local desktop notifications only?')) return;
+  try {
+    const r = await api('/api/notifications', { action: 'disable_all_external' });
+    if (r.error) throw new Error(r.error);
+    $('connect-status').textContent = 'All external notifications disabled.';
+    loadConnectNotifications();
+  } catch (error) { $('connect-status').textContent = error.message || 'Failed to disable external notifications.'; }
+};
+$('connect-send-test').onclick = async () => {
+  if (!window.confirm('Send a manually approved test notification on this computer?')) return;
+  try {
+    const r = await api('/api/notifications', { action: 'send_test', manual_approval: true, provider: 'local_desktop' });
+    if (r.error) throw new Error(r.error);
+    $('connect-status').textContent = `Test notification status: ${r.status} (${r.detail})`;
+    loadConnectNotifications();
+  } catch (error) { $('connect-status').textContent = error.message || 'Test notification failed.'; }
+};
+$('connect-recipient-form').onsubmit = async (ev) => {
+  ev.preventDefault();
+  try {
+    const r = await api('/api/notifications', {
+      action: 'register_recipient',
+      provider: $('connect-rcpt-provider').value,
+      label: $('connect-rcpt-label').value,
+      destination: $('connect-rcpt-dest').value,
+      owner_passphrase: takePassphrase(),
+    });
+    if (r.error) throw new Error(r.error);
+    $('connect-recipient-form').reset();
+    await loadConnectNotifications();
+    $('connect-status').textContent = `Recipient registered (unverified). Pairing code: ${r.verification_code}`;
+  } catch (error) { $('connect-status').textContent = error.message || 'Could not register recipient.'; }
+};
+$('connect-quiet-form').onsubmit = async (ev) => {
+  ev.preventDefault();
+  try {
+    const r = await api('/api/notifications', {
+      action: 'configure_quiet_hours',
+      enabled: $('connect-quiet-enabled').checked,
+      start_hour: Number($('connect-quiet-start').value),
+      end_hour: Number($('connect-quiet-end').value),
+      allow_critical: $('connect-quiet-critical').checked,
+    });
+    if (r.error) throw new Error(r.error);
+    $('connect-status').textContent = 'Quiet hours saved.';
+    loadConnectNotifications();
+  } catch (error) { $('connect-status').textContent = error.message || 'Could not save quiet hours.'; }
 };
 async function loadMcpServers() {
   try {

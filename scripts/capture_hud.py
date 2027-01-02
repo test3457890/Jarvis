@@ -207,7 +207,7 @@ def main():
                 port = listener.getsockname()[1]
             server = webui.serve(app, port)
             try:
-                capture(app, f"http://127.0.0.1:{port}")
+                capture(app, server.open_url())
             finally:
                 server.shutdown()
                 server.server_close()

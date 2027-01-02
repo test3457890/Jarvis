@@ -98,16 +98,50 @@ pub fn summarize_audit_file(path: &Path) -> std::io::Result<AuditSummary> {
     Ok(summarize_audit_log(&data))
 }
 
-/// Detect paths pointing to sensitive credential stores, SSH/GPG/cloud keys, or browser profiles.
+/// Detect paths pointing to sensitive credential stores, SSH/GPG/cloud keys, identity vault, or browser profiles.
 pub fn is_sensitive_path(path: &str) -> bool {
     let lower = path.replace('\\', "/").to_ascii_lowercase();
     let blocked_tokens = [
         "/.ssh/", "/.gnupg/", "/.aws/", "/.kube/",
-        "secrets.bin", "id_rsa", "id_ed25519",
+        "secrets.bin", "secrets.backup.bin", "owner.db", "encrypted_evidence", "id_rsa", "id_ed25519",
         "/google/chrome/user data", "/microsoft/edge/user data",
-        "/.env", ".pem", ".key",
+        "/.env", ".pem", ".key", ".vault",
+        "identity_vault", "vault.records.enc", "sentinel_shield.db", "notifications.db", "incident_state.json",
     ];
     blocked_tokens.iter().any(|tok| lower.contains(tok))
+}
+
+/// Detect full US SSN patterns (DDD-DD-DDDD) or common secret prefixes before outbound transmission.
+pub fn contains_outbound_ssn_or_secret(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    // Check DDD-DD-DDDD pattern
+    if bytes.len() >= 11 {
+        for i in 0..=(bytes.len() - 11) {
+            let s = &bytes[i..i + 11];
+            let is_ssn = s[0].is_ascii_digit()
+                && s[1].is_ascii_digit()
+                && s[2].is_ascii_digit()
+                && s[3] == b'-'
+                && s[4].is_ascii_digit()
+                && s[5].is_ascii_digit()
+                && s[6] == b'-'
+                && s[7].is_ascii_digit()
+                && s[8].is_ascii_digit()
+                && s[9].is_ascii_digit()
+                && s[10].is_ascii_digit();
+            if is_ssn {
+                let left_ok = i == 0 || !bytes[i - 1].is_ascii_digit();
+                let right_ok = i + 11 == bytes.len() || !bytes[i + 11].is_ascii_digit();
+                if left_ok && right_ok {
+                    return true;
+                }
+            }
+        }
+    }
+    let prefixes = [
+        "-----BEGIN ", "AKIA", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "AIza",
+    ];
+    prefixes.iter().any(|p| text.contains(p))
 }
 
 /// Classify a shell command's defensive risk: "BLOCKED" for privilege elevation or encoded payloads,
@@ -268,5 +302,16 @@ corrupted line
 
         let root_bad = ["docker", "run", "--read-only", "--cap-drop=ALL", "--user", "0:0"];
         assert!(validate_container_run_args(&root_bad).is_err());
+    }
+
+    #[test]
+    fn protects_sentinel_vault_and_blocks_outbound_ssn() {
+        assert!(is_sensitive_path("/home/user/.config/jarvis/identity_vault/vault.records.enc"));
+        assert!(is_sensitive_path("/home/user/.config/jarvis/owner_auth/owner.db"));
+        assert!(is_sensitive_path("/home/user/.config/jarvis/secrets.backup.bin"));
+        assert!(is_sensitive_path("C:\\Users\\owner\\AppData\\Roaming\\Jarvis\\sentinel\\sentinel_shield.db"));
+        assert!(contains_outbound_ssn_or_secret("lookup 900-00-0000 online"));
+        assert!(contains_outbound_ssn_or_secret("token ghp_abcdefghijklmnopqrstuvwxyz1234"));
+        assert!(!contains_outbound_ssn_or_secret("safe public query Alex Rivera"));
     }
 }
