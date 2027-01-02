@@ -2,6 +2,8 @@
 
 ## 2.0.0-rc2 (Development prerelease)
 
+- Unreleased (2027-01-02): signing out every page now also stops a page that is signing in at that moment. Lockdown and incident containment cancel pairing codes that are still waiting, and a pairing that was already under way can no longer finish after them.
+
 - Unreleased (2027-01-01): the HUD address alone no longer signs a page in. Jarvis opens a signed-in page itself, and starting it again or running `python -m jarvis open` shows the one that is already running. After all pages are signed out, a reload stays signed out and open event streams end. Pairing a phone or remote device now needs the owner passphrase. `python -m jarvis connect-credentials` saves the login for an outside notification service; every service stays off until turned on.
 
 - Unreleased (2027-01-01): computer status and the briefing now work on systems without a C: drive. The screen check for the briefing waits for the real briefing and fails when it fails.

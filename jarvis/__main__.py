@@ -562,6 +562,9 @@ class App:
         elif what == "lockdown":
             self._refuse_during_incident("turn off Lockdown", loosens=bool(self.cfg.get("lockdown")))
             self.cfg["lockdown"] = not self.cfg.get("lockdown")
+            companion.cancel_pairing()
+            if self._sentinel_shield:
+                self._sentinel_shield.cancel_pairing()
             config.save(self.cfg)
             if self.cfg["lockdown"] and self.brain.ctx.pending:
                 self.brain.ctx.pending = None

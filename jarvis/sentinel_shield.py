@@ -38,7 +38,7 @@ from typing import Any, Callable
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from . import config, identity_vault, net, owner_auth, pc_health, secure
+from . import companion, config, identity_vault, net, owner_auth, pc_health, secure
 
 # ---------------------------------------------------------------------------
 # Constants & Canonical Policies
@@ -1455,6 +1455,12 @@ class SentinelShield:
     def remote_is_enabled(self, cfg: dict[str, Any]) -> bool:
         return bool(cfg.get("sentinel_remote_enabled", False)) and bool(cfg.get("sentinel_remote_reviewed", False))
 
+    def cancel_pairing(self) -> None:
+        """Forget every pairing code that is still waiting, for phones and for remote devices."""
+        companion.cancel_pairing()
+        with self._lock:
+            self._pending_remote_pair = None
+
     def start_remote_device_pairing(self, cfg: dict[str, Any], *, owner_passphrase: str) -> dict[str, Any]:
         """Generate a short-lived single-use pairing code. Needs the owner. Remote ops stay disabled until reviewed and enabled."""
         if not self.remote_is_enabled(cfg):
@@ -1467,6 +1473,8 @@ class SentinelShield:
         code = f"{secrets.randbelow(900000) + 100000}"
         expires = time.time() + 120
         with self._lock:
+            if cfg.get("lockdown"):  # Lockdown can start while the passphrase is being checked.
+                raise PermissionError("Cannot pair new remote devices while Lockdown is active.")
             self._pending_remote_pair = {"code": code, "expires": expires}
         secure.audit("sentinel_remote_pair_started", {"ttl_s": 120})
         return {"pairing_code": code, "expires_in_s": 120}
@@ -1497,6 +1505,8 @@ class SentinelShield:
             )
 
         with self._lock:
+            if cfg.get("lockdown"):
+                raise PermissionError("Cannot pair new remote devices while Lockdown is active.")
             pending = self._pending_remote_pair
             valid = bool(
                 pending
@@ -1934,6 +1944,10 @@ class SentinelShield:
             actions.append(f"jarvis_sessions_invalidated:{inv}")
         else:
             actions.append("jarvis_sessions_invalidation_requested")
+
+        # Pairing codes that are still waiting end too
+        self.cancel_pairing()
+        actions.append("pairing_codes_cancelled")
 
         # 3. Lock Identity Vault
         if self.vault:

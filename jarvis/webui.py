@@ -32,11 +32,14 @@ class SessionManager:
         self._tickets: dict[str, float] = {}
 
     def issue(self, *, now: float | None = None) -> str:
-        ts = time.monotonic() if now is None else float(now)
-        tok = secrets.token_urlsafe(24)
         with self._lock:
-            self._sessions = {t: exp for t, exp in self._sessions.items() if exp >= ts}
-            self._sessions[tok] = ts + self.ttl_seconds
+            return self._add(time.monotonic() if now is None else float(now))
+
+    def _add(self, ts: float) -> str:
+        """Create a session. Call with the lock held."""
+        tok = secrets.token_urlsafe(24)
+        self._sessions = {t: exp for t, exp in self._sessions.items() if exp >= ts}
+        self._sessions[tok] = ts + self.ttl_seconds
         return tok
 
     def ticket(self, *, now: float | None = None) -> str:
@@ -49,11 +52,14 @@ class SessionManager:
         return code
 
     def redeem(self, code: str, *, now: float | None = None) -> str | None:
-        """Swap a ticket for a session key. Returns None when the ticket is unknown, used or too old."""
-        ts = time.monotonic() if now is None else float(now)
+        """Swap a ticket for a session key. Returns None when the ticket is unknown, used or too old.
+
+        Both happen under one lock. `revoke_all` therefore sees either the ticket or the session, never neither.
+        """
         with self._lock:
+            ts = time.monotonic() if now is None else float(now)
             expires = self._tickets.pop(code, None)
-        return self.issue(now=now) if expires is not None and ts <= expires else None
+            return self._add(ts) if expires is not None and ts <= expires else None
 
     def validate(self, candidate: str, *, now: float | None = None) -> bool:
         if not candidate:
