@@ -3246,7 +3246,7 @@ function showScroogeApprovals(dashboard){
     card.className='scrooge-approval'; card.dataset.approval=item.id;
     title.textContent=visibleText(item.action_type).replaceAll('_',' ');
     const action=item.action||{};
-    for(const [name,value] of [['Recipient',action.recipient],['Platform',action.platform],['Amount (USD)',action.financial_amount],['Data shared',action.data_shared],['Risks',action.risks||'None stated'],['Details',JSON.stringify(action.payload,null,2)],['Expires',item.expires_at],['Request',item.id]]){
+    for(const [name,value] of [['Recipient',action.recipient],['Platform',action.platform],['Amount (USD)',action.financial_amount],['Data shared',action.data_shared],['Spending',action.spending&&action.spending.category?`${action.spending.category.replaceAll('_',' ')}. Project: ${action.spending.project_id||'none'}. Purpose: ${action.spending.purpose}`:'None'],['Risks',action.risks||'None stated'],['Details',JSON.stringify(action.payload,null,2)],['Expires',item.expires_at],['Request',item.id]]){
       const term=document.createElement('dt'), detail=document.createElement('dd');
       term.textContent=name; detail.textContent=item.complete||name==='Expires'||name==='Request'?visibleText(value):'Not available'; facts.append(term,detail);
     }

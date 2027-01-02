@@ -2,7 +2,8 @@
 
 No money moves here. The records only count simulated or planned spending against the owner's limits.
 - An amount is reserved before it is used. Reserved and settled amounts both count.
-- One database transaction checks every limit and saves the reservation, so two requests cannot share the same room.
+- One database transaction uses up the owner's approval, checks every limit, and saves the reservation.
+  Two requests cannot share the same room or the same approval, and a refused request uses up nothing.
 - `daily` and `monthly` cover all spending together. `per_project` covers one project for its whole life.
   Every other category counts per calendar month.
 - Every limit starts at $0.00. Only the owner can change one.
@@ -59,10 +60,15 @@ def init_db(mem) -> None:
                 status TEXT NOT NULL CHECK (status IN ('reserved','settled','released')),
                 day TEXT NOT NULL,
                 created_at TEXT NOT NULL,
-                closed_at TEXT
+                closed_at TEXT,
+                action_hash TEXT NOT NULL DEFAULT ''
             );
             """
         )
+        if "action_hash" not in {row[1] for row in mem.db.execute("PRAGMA table_info(scrooge_spending)")}:
+            mem.db.execute("ALTER TABLE scrooge_spending ADD COLUMN action_hash TEXT NOT NULL DEFAULT ''")
+            # Earlier previews released a refused reservation but left it in the way of its approval.
+            mem.db.execute("UPDATE scrooge_spending SET approval_id=approval_id || ' (released ' || id || ')' WHERE status='released'")
         now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         for cat in SPEND_CATEGORIES:
             mem.db.execute(
@@ -226,53 +232,60 @@ def reserve_spending(
     mem,
     cfg: dict[str, Any],
     *,
-    category: str,
-    amount_usd: str | float | Decimal,
-    purpose: str,
     approval_id: str,
-    project_id: str = "",
+    action_type: str,
+    recipient: str,
+    platform: str,
+    amount_usd: str | float | Decimal,
+    data_shared: str = "none",
+    payload: dict[str, Any] | None = None,
+    spending: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Reserve an amount that the owner approved. Refuse it when any limit would be passed."""
+    """Use the owner's approval and reserve its amount, both or neither.
+
+    The action must be exactly the approved one, including the category, project, and purpose in `spending`.
+    When anything is refused, the approval stays usable for the action it was given for.
+    """
     domains.check_domain_access(cfg, "finance", write=False)
+    amount = Decimal(str(amount_usd))
+    if not amount.is_finite() or amount <= 0 or amount != amount.quantize(Decimal("0.01")):
+        raise ValueError("Reserve an amount above zero, in whole cents.")
+    amount = amount.quantize(Decimal("0.01"))
+    terms = scrooge_approvals.spending_terms(action_type, platform, amount, spending)
+    if not terms:
+        raise ValueError(f"'{action_type}' does not spend money.")
+    category, project_id = terms["category"], terms["project_id"]
     _check_category(category, project_id)
-    amount = _dec(amount_usd)
-    if amount <= 0:
-        raise ValueError("Reserve an amount above zero.")
+    action_hash = scrooge_approvals.compute_action_hash(
+        action_type=action_type, recipient=recipient, platform=platform, financial_amount=amount,
+        data_shared=data_shared, payload=payload, spending=terms)
     scrooge_treasury.load_treasury_policy()
     scrooge_approvals.init_db(mem)
     scrooge_circuit_breaker.require_not_frozen(mem, cfg)
     init_db(mem)
+    scrooge_approvals.mark_expired(mem, approval_id)
     rid = f"spd-{secrets.token_hex(6)}"
-    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    with mem._lock:
-        mem.db.execute("BEGIN IMMEDIATE")
-        try:
-            state, kill = mem.db.execute("SELECT state, kill_switch_active FROM scrooge_circuit_state WHERE id=1").fetchone()
-            if kill or state in scrooge_circuit_breaker.BLOCKED_EXECUTION_STATES:
-                raise PermissionError(f"Blocked: Scrooge is in {state}.")
-            approval = mem.db.execute(
-                "SELECT status, financial_amount, expires_at FROM scrooge_approvals WHERE id=?", (approval_id,)).fetchone()
-            if not approval or approval[0] != "approved" or Decimal(approval[1]) != amount:
-                raise PermissionError("Spending blocked: the owner has not approved exactly this amount.")
-            if approval[2] <= now:
-                raise PermissionError("Spending blocked: this approval has expired.")
-            if mem.db.execute("SELECT 1 FROM scrooge_spending WHERE approval_id=?", (approval_id,)).fetchone():
-                raise PermissionError("Spending blocked: this approval was already used for a reservation.")
+    try:
+        with scrooge_approvals._transaction(mem):
+            now = dt.datetime.now(dt.timezone.utc)
+            scrooge_approvals.use_in_transaction(mem, cfg, approval_id, action_hash, now)
             remaining = _check_rooms(_rooms(mem, category, project_id), amount)
             mem.db.execute(
                 """INSERT INTO scrooge_spending
-                   (id, approval_id, category, project_id, purpose, reserved_usd, status, day, created_at)
-                   VALUES (?,?,?,?,?,?,'reserved',?,?)""",
-                (rid, approval_id, category, project_id, str(purpose)[:120], str(amount), _today(), now),
+                   (id, approval_id, action_hash, category, project_id, purpose, reserved_usd, status, day, created_at)
+                   VALUES (?,?,?,?,?,?,?,'reserved',?,?)""",
+                (rid, approval_id, action_hash, category, project_id, terms["purpose"], str(amount), _today(),
+                 now.strftime("%Y-%m-%dT%H:%M:%SZ")),
             )
-            mem.db.commit()
-        except BaseException as exc:
-            mem.db.rollback()
-            if isinstance(exc, PermissionError):
-                secure.audit("scrooge_spend_blocked", {"category": category, "amount": str(amount)})
-            raise
+    except PermissionError as exc:
+        mismatch = isinstance(exc, scrooge_approvals.MismatchError)
+        secure.audit("scrooge_approval_mismatch_blocked" if mismatch else "scrooge_spend_blocked",
+                     {"id": approval_id, "category": category, "amount": str(amount)})
+        raise
+    secure.audit("scrooge_approval_consumed", {"id": approval_id, "action_type": action_type})
     scrooge_audit.record_audit(mem, "spending_reserved", {"id": rid, "category": category, "amount_usd": str(amount)})
-    return {"id": rid, "category": category, "reserved_usd": str(amount), "status": "reserved", "remaining_usd": str(remaining)}
+    return {"id": rid, "approval_id": approval_id, "action_hash": action_hash, "category": category,
+            "reserved_usd": str(amount), "status": "reserved", "remaining_usd": str(remaining)}
 
 
 def _close(mem, reservation_id: str, status: str, actual: Decimal | None) -> dict[str, Any]:
@@ -300,7 +313,10 @@ def settle_spending(mem, cfg: dict[str, Any], reservation_id: str, actual_usd: s
 
 
 def release_spending(mem, cfg: dict[str, Any], reservation_id: str) -> dict[str, Any]:
-    """Cancel a reservation that was certainly not used. When unsure, leave it reserved."""
+    """Cancel a reservation that was certainly not used. When unsure, leave it reserved.
+
+    Its approval stays used. Trying again needs a new approval.
+    """
     domains.check_domain_access(cfg, "finance", write=False)
     return _close(mem, reservation_id, "released", None)
 

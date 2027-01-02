@@ -35,7 +35,7 @@ Comprehensive local-first income generation, investment intelligence, business o
 2. External websites, listings, client messages, and downloaded files are treated as untrusted inputs and scanned for prompt injection and fraud indicators.
 3. Sanctions screening checks entity identity, jurisdiction, beneficial ownership (OFAC 50% rule), and transaction restrictions; any match or uncertainty triggers a hold and human review.
 4. Expired, missing, or contradictory compliance records block affected external actions.
-5. Approvals bind to an exact SHA-256 `action_hash` (action type, recipient, platform, amount, data shared, payload) and expire automatically. Blanket approvals are rejected. The complete action is stored and shown, including risks and payload. Approving needs the owner passphrase.
+5. Approvals bind to an exact SHA-256 `action_hash` (action type, recipient, platform, amount, data shared, payload, and for spending also the category, project, and purpose) and expire automatically. Blanket approvals are rejected. The complete action is stored and shown, including risks and payload. Approving needs the owner passphrase.
 
 ## 4. Approved Market Policy & Financial Permissions
 

@@ -1060,13 +1060,14 @@ def audit(app, cfg, code, files, url):
             try:
                 one, two = (scrooge_approvals.request_approval(
                     app.memory, app.cfg, action_type="upload_external_file", recipient=name, platform="Example platform",
-                    risks="The file leaves this computer.", payload={"file": "example.png", "note": "long text " * 40 + "END"})
+                    risks="The file leaves this computer.", payload={"file": "example.png", "note": "long text " * 40 + "END"},
+                    financial_amount="1.00", spending={"purpose": "Example listing"})
                     for name in ("First client", "Second client"))
                 page.goto(url)
                 page.evaluate("document.getElementById('scrooge-panel').open = true")
                 page.locator("#finance-refresh").click()
                 card = page.locator(f"[data-approval='{one['id']}']")
-                for text in ("First client", "Example platform", "The file leaves this computer.", "example.png", "END"):
+                for text in ("First client", "Example platform", "The file leaves this computer.", "example.png", "END", "marketplace fee", "Example listing"):
                     expect(card).to_contain_text(text)
                 card.scroll_into_view_if_needed()
                 page.screenshot(path=str(OUT / "audit-scrooge-approval.png"))

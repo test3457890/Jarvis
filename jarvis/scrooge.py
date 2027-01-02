@@ -629,11 +629,6 @@ def activate_scrooge_lockdown(mem, cfg: dict[str, Any]) -> dict[str, Any]:
     return {"lockdown": True, "scrooge_mode": "lockdown", "revoked_approvals": revoked, "circuit_breaker": cb}
 
 
-# Money that comes in is not spending. Every other amount counts against the owner's spending limits.
-INCOMING_ACTIONS = frozenset({"accept_contract", "submit_deliverable"})
-SPENDING_CATEGORY = {"purchase_software": "software_subscription", "enable_integration": "external_api"}
-
-
 def execute_supervised_workflow(
     mem,
     cfg: dict[str, Any],
@@ -648,6 +643,7 @@ def execute_supervised_workflow(
     entity_name: str = "Owner",
     jurisdiction: str = "US",
     payload: dict[str, Any] | None = None,
+    spending: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Enforce the 9-step independent compliance, risk, Sentinel, Arbiter, and owner-approval gate."""
     from . import (
@@ -689,29 +685,14 @@ def execute_supervised_workflow(
     posture = sentinel.audit_posture(cfg)
     if posture.get("lockdown"):
         raise PermissionError("Blocked by Sentinel: Lockdown is active.")
+    action = {"action_type": action_type, "recipient": recipient, "platform": platform, "data_shared": data_shared, "payload": payload}
     reservation = None
-    if amount > 0 and action_type not in INCOMING_ACTIONS:
+    if scrooge_approvals.spending_terms(action_type, platform, amount, spending):
         reservation = scrooge_business.reserve_spending(
-            mem, cfg, category=SPENDING_CATEGORY.get(action_type, "marketplace_fee"), amount_usd=amount,
-            purpose=f"{action_type} on {platform}", approval_id=approval_id)
-    try:
-        consumed = scrooge_approvals.consume_approval(
-            mem,
-            cfg,
-            approval_id,
-            action_type=action_type,
-            recipient=recipient,
-            platform=platform,
-            financial_amount=financial_amount,
-            data_shared=data_shared,
-            payload=payload,
-        )
-    except (PermissionError, ValueError):
-        if reservation:
-            scrooge_business.release_spending(mem, cfg, reservation["id"])
-        raise
-    if reservation:
+            mem, cfg, approval_id=approval_id, amount_usd=amount, spending=spending, **action)
         scrooge_business.settle_spending(mem, cfg, reservation["id"], amount)
+    else:
+        scrooge_approvals.consume_approval(mem, cfg, approval_id, financial_amount=amount, **action)
     scrooge_audit.record_audit(
         mem,
         "workflow_executed",
@@ -721,7 +702,7 @@ def execute_supervised_workflow(
         "executed": True,
         "simulated": True,
         "spending_id": reservation["id"] if reservation else "",
-        "approval_id": consumed["id"],
+        "approval_id": approval_id,
         "action_type": action_type,
         "platform": platform,
         "sentinel_checks": len(posture.get("checks", [])),

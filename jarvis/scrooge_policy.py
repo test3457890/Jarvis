@@ -4,10 +4,13 @@
 - Any other policy must carry the owner's signature (see `owner_auth`). A checksum is not enough, because
   whoever can edit the policy can also edit its checksum.
 - Once the owner has signed a policy, a missing, damaged, or older file is refused. Nothing is rebuilt silently.
+- The newest signed revision is kept in `scrooge_signed_policies.json`. Without that record an old policy looks
+  like a new one, so a signed policy is refused until the owner resets it.
 - The safety rules are part of the code. A policy that breaks them is refused, even with a valid signature.
 
 Limit: a program running as the same operating system user can delete all of these files. The result is the
-built-in default, never a looser policy.
+built-in default, never a looser policy. Such a program can also put back a complete older set of these files,
+revision record included. That brings back a policy the owner once signed, never one the owner did not sign.
 """
 from __future__ import annotations
 
@@ -94,7 +97,9 @@ def load(name: str, default: dict[str, Any], fixed: dict[str, Any]) -> dict[str,
             raise PolicyError("the policy file belongs to something else")
         if not owner_auth.signature_ok(PURPOSE, _canonical(document), signature):
             raise PolicyError("the owner's signature does not match")
-        if document["revision"] < max(1, revision):
+        if not revision:
+            raise PolicyError("the record of the newest signed revision is missing, so this could be an older policy")
+        if document["revision"] < revision:
             raise PolicyError("this is an older policy than the one the owner signed last")
         _check(name, document["policy"], default, fixed)
         return document["policy"]

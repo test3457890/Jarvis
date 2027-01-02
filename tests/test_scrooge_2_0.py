@@ -138,26 +138,26 @@ def test_approval_single_use_and_cannot_be_reused_for_different_action(owner, is
     cfg["domain_permissions"] = {"finance": True}
     with pytest.raises(PermissionError, match="Blanket approvals"):
         scrooge_approvals.request_approval(
-            mem, cfg, action_type="apply_freelance", recipient="Anyone", platform="upwork", blanket=True
+            mem, cfg, action_type="accept_contract", recipient="Anyone", platform="upwork", blanket=True
         )
     apr = scrooge_approvals.request_approval(
-        mem, cfg, action_type="apply_freelance", recipient="Alice", platform="upwork", financial_amount="50.00"
+        mem, cfg, action_type="accept_contract", recipient="Alice", platform="upwork", financial_amount="50.00"
     )
     scrooge_approvals.decide_approval(mem, cfg, apr["id"], approve=True, owner_passphrase=owner[0], action_hash=apr["action_hash"])
     # Different recipient/amount must fail
     with pytest.raises(PermissionError, match="cannot be reused"):
         scrooge_approvals.consume_approval(
-            mem, cfg, apr["id"], action_type="apply_freelance", recipient="Mallory", platform="upwork", financial_amount="500.00"
+            mem, cfg, apr["id"], action_type="accept_contract", recipient="Mallory", platform="upwork", financial_amount="500.00"
         )
     # Exact match succeeds once
     consumed = scrooge_approvals.consume_approval(
-        mem, cfg, apr["id"], action_type="apply_freelance", recipient="Alice", platform="upwork", financial_amount="50.00"
+        mem, cfg, apr["id"], action_type="accept_contract", recipient="Alice", platform="upwork", financial_amount="50.00"
     )
     assert consumed["status"] == "consumed"
     # Second reuse fails
     with pytest.raises(PermissionError, match="not approved"):
         scrooge_approvals.consume_approval(
-            mem, cfg, apr["id"], action_type="apply_freelance", recipient="Alice", platform="upwork", financial_amount="50.00"
+            mem, cfg, apr["id"], action_type="accept_contract", recipient="Alice", platform="upwork", financial_amount="50.00"
         )
 
 
