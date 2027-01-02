@@ -22,6 +22,13 @@ _ILLICIT_FINANCE_RE = re.compile(
 )
 
 
+import hashlib
+from decimal import Decimal, ROUND_HALF_UP
+
+def _dec(val: Any, places: str = "0.01") -> Decimal:
+    return Decimal(str(val)).quantize(Decimal(places), rounding=ROUND_HALF_UP)
+
+
 def check_scrooge_compliance(text: str) -> None:
     """Deterministic legal/ethical guardrail blocking illicit, dark-web, or real-money requests."""
     if _ILLICIT_FINANCE_RE.search(text or ""):
@@ -30,6 +37,10 @@ def check_scrooge_compliance(text: str) -> None:
             "Blocked by Scrooge compliance policy: illicit, dark-web, data-brokering, market-manipulation, "
             "and real-money brokerage actions are strictly prohibited."
         )
+    from . import scrooge_compliance
+    res = scrooge_compliance.evaluate_compliance(action_description=str(text or ""))
+    if not res["passed"]:
+        raise PermissionError(f"Blocked by Scrooge compliance policy: {'; '.join(res['reasons'])}")
 
 
 def init_db(mem) -> None:
@@ -37,6 +48,7 @@ def init_db(mem) -> None:
         mem.db.executescript(
             """
             CREATE TABLE IF NOT EXISTS scrooge_ledger (id TEXT PRIMARY KEY,kind TEXT,amount REAL,category TEXT,project TEXT,recurring INTEGER,month TEXT,note TEXT);
+            CREATE TABLE IF NOT EXISTS scrooge_csv_imports (fingerprint TEXT PRIMARY KEY, row_count INTEGER NOT NULL, imported_at REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS scrooge_orders (id TEXT PRIMARY KEY,name TEXT,quantity REAL,unit_cost REAL,sale_price REAL,fee_pct REAL,shipping_cost REAL,status TEXT);
             CREATE TABLE IF NOT EXISTS scrooge_goals (id TEXT PRIMARY KEY,name TEXT,target REAL,saved REAL);
             CREATE TABLE IF NOT EXISTS scrooge_bills (id TEXT PRIMARY KEY,name TEXT,amount REAL,due_day INTEGER,autopay INTEGER,last_paid_month TEXT);
@@ -67,7 +79,54 @@ def init_db(mem) -> None:
             );
             """
         )
+        cols = {r[1] for r in mem.db.execute("PRAGMA table_info(scrooge_ledger)").fetchall()}
+        if "import_fingerprint" not in cols:
+            mem.db.execute("ALTER TABLE scrooge_ledger ADD COLUMN import_fingerprint TEXT DEFAULT ''")
         mem.db.commit()
+    from . import (
+        scrooge_accounting,
+        scrooge_approvals,
+        scrooge_audit,
+        scrooge_business,
+        scrooge_capital,
+        scrooge_circuit_breaker,
+        scrooge_compliance,
+        scrooge_contracts,
+        scrooge_creative,
+        scrooge_freelance,
+        scrooge_intel_verify,
+        scrooge_markets,
+        scrooge_payment_guard,
+        scrooge_products,
+        scrooge_reconciliation,
+        scrooge_recurring,
+        scrooge_savings,
+        scrooge_scout,
+        scrooge_tax,
+        scrooge_time,
+        scrooge_treasury,
+    )
+    scrooge_compliance.init_db(mem)
+    scrooge_approvals.init_db(mem)
+    scrooge_audit.init_db(mem)
+    scrooge_accounting.init_db(mem)
+    scrooge_tax.init_db(mem)
+    scrooge_business.init_db(mem)
+    scrooge_markets.init_db(mem)
+    scrooge_freelance.init_db(mem)
+    scrooge_products.init_db(mem)
+    scrooge_creative.init_db(mem)
+    scrooge_treasury.init_db(mem)
+    scrooge_capital.init_db(mem)
+    scrooge_circuit_breaker.init_db(mem)
+    scrooge_intel_verify.init_db(mem)
+    scrooge_reconciliation.init_db(mem)
+    scrooge_scout.init_db(mem)
+    scrooge_savings.init_db(mem)
+    scrooge_recurring.init_db(mem)
+    scrooge_time.init_db(mem)
+    scrooge_contracts.init_db(mem)
+    scrooge_payment_guard.init_db(mem)
 
 
 def create_portfolio(mem, cfg: dict, name: str, starting_cash: float = 10000.0) -> dict[str, Any]:
@@ -172,7 +231,7 @@ def portfolio_summary(
 ) -> dict[str, Any]:
     domains.check_domain_access(cfg, "finance", write=False)
     init_db(mem)
-    prices = {str(k).upper(): float(v) for k, v in (market_prices or {}).items()}
+    prices = {str(k).upper(): Decimal(str(v)) for k, v in (market_prices or {}).items()}
     with mem._lock:
         prow = mem.db.execute(
             "SELECT id, name, cash, starting_cash, created_at FROM scrooge_portfolios WHERE id=?",
@@ -190,31 +249,52 @@ def portfolio_summary(
         ).fetchone()[0]
 
     positions = []
-    market_val = 0.0
+    market_val = Decimal("0.00")
+    unpriced_cost = Decimal("0.00")
+    unpriced_symbols: list[str] = []
     for sym, qty, avg_cost in pos_rows:
-        mark = prices.get(sym, avg_cost)
-        val = round(qty * mark, 2)
-        market_val += val
-        positions.append({
-            "symbol": sym,
-            "qty": qty,
-            "avg_cost": round(avg_cost, 4),
-            "mark_price": round(mark, 4),
-            "market_value": val,
-            "unrealized_pnl": round((mark - avg_cost) * qty, 2),
-        })
-    cash = round(float(prow[2]), 2)
-    starting = round(float(prow[3]), 2)
-    equity = round(cash + market_val, 2)
+        q_dec = Decimal(str(qty))
+        c_dec = Decimal(str(avg_cost))
+        if sym in prices:
+            mark = prices[sym]
+            val = (q_dec * mark).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            market_val += val
+            positions.append({
+                "symbol": sym,
+                "qty": float(q_dec),
+                "avg_cost": float(c_dec.quantize(Decimal("0.0001"))),
+                "mark_price": float(mark.quantize(Decimal("0.0001"))),
+                "market_value": float(val),
+                "unrealized_pnl": float(((mark - c_dec) * q_dec).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+                "valuation_status": "PROVIDED_SIMULATED",
+            })
+        else:
+            unpriced_symbols.append(sym)
+            unpriced_cost += (q_dec * c_dec).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            positions.append({
+                "symbol": sym,
+                "qty": float(q_dec),
+                "avg_cost": float(c_dec.quantize(Decimal("0.0001"))),
+                "mark_price": None,
+                "market_value": None,
+                "unrealized_pnl": None,
+                "valuation_status": "UNAVAILABLE",
+            })
+    cash = Decimal(str(prow[2])).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    starting = Decimal(str(prow[3])).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    equity = (cash + market_val).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     return {
         "simulated": True,
         "id": prow[0],
         "name": prow[1],
-        "cash": cash,
-        "starting_cash": starting,
-        "positions_value": round(market_val, 2),
-        "total_equity": equity,
-        "total_pnl": round(equity - starting, 2),
+        "cash": float(cash),
+        "starting_cash": float(starting),
+        "positions_value": float(market_val),
+        "unpriced_cost_basis": float(unpriced_cost),
+        "unpriced_symbols": unpriced_symbols,
+        "valuation_complete": len(unpriced_symbols) == 0,
+        "total_equity": float(equity),
+        "total_pnl": float((equity - starting).quantize(Decimal("0.01"))),
         "trade_count": trade_count,
         "positions": positions,
     }
@@ -312,11 +392,12 @@ def _write(mem,sql,args):
         return mem.db.execute(sql,args).rowcount
 
 
-def record_ledger_entry(mem,cfg,kind,amount,category="",project="",recurring=False,month=None,note=""):
+def record_ledger_entry(mem,cfg,kind,amount,category="",project="",recurring=False,month=None,note="",import_fingerprint=""):
     _finance(mem,cfg)
     if kind not in ("income","expense"): raise ValueError("Choose income or expense.")
     key=secrets.token_hex(8)
-    _write(mem,"INSERT INTO scrooge_ledger VALUES (?,?,?,?,?,?,?,?)",(key,kind,_number(amount,0.01),_label(category),_label(project),int(bool(recurring)),_month(month),_label(note)))
+    amt=float(_dec(_number(amount,0.01)))
+    _write(mem,"INSERT INTO scrooge_ledger(id,kind,amount,category,project,recurring,month,note,import_fingerprint) VALUES (?,?,?,?,?,?,?,?,?)",(key,kind,amt,_label(category),_label(project),int(bool(recurring)),_month(month),_label(note),str(import_fingerprint or "")[:64]))
     return {"id":key}
 
 
@@ -331,14 +412,16 @@ def delete_ledger_entry(mem,cfg,id):
 
 def cashflow_summary(mem,cfg,month=None,tax_pct=20):
     rows=list_ledger_entries(mem,cfg,_month(month))
-    income=sum(r["amount"] for r in rows if r["kind"]=="income")
-    expenses=sum(r["amount"] for r in rows if r["kind"]=="expense")
+    income=sum((Decimal(str(r["amount"])) for r in rows if r["kind"]=="income"),Decimal("0.00"))
+    expenses=sum((Decimal(str(r["amount"])) for r in rows if r["kind"]=="expense"),Decimal("0.00"))
     net=income-expenses
-    tax=max(0,net)*_number(tax_pct,0,100)/100
+    tax=(max(Decimal("0.00"),net)*Decimal(str(_number(tax_pct,0,100)))/Decimal("100")).quantize(Decimal("0.01"),rounding=ROUND_HALF_UP)
+    burn=sum((Decimal(str(r["amount"])) for r in rows if r["kind"]=="expense" and r["recurring"]),Decimal("0.00"))
     cats={}
     for row in rows:
-        if row["kind"]=="expense": cats[row["category"]]=cats.get(row["category"],0)+row["amount"]
-    return {"income":round(income,2),"expenses":round(expenses,2),"net_profit":round(net,2),"tax_reserve":round(tax,2),"take_home":round(net-tax,2),"recurring_monthly_burn":round(sum(r["amount"] for r in rows if r["kind"]=="expense" and r["recurring"]),2),"category_breakdown":cats}
+        if row["kind"]=="expense":
+            cats[row["category"]]=float((Decimal(str(cats.get(row["category"],0)))+Decimal(str(row["amount"]))).quantize(Decimal("0.01")))
+    return {"income":float(income.quantize(Decimal("0.01"))),"expenses":float(expenses.quantize(Decimal("0.01"))),"net_profit":float(net.quantize(Decimal("0.01"))),"tax_reserve":float(tax),"take_home":float((net-tax).quantize(Decimal("0.01"))),"recurring_monthly_burn":float(burn.quantize(Decimal("0.01"))),"category_breakdown":cats}
 
 
 def export_ledger_csv(mem,cfg,month=None):
@@ -347,21 +430,26 @@ def export_ledger_csv(mem,cfg,month=None):
     cols=["id","kind","amount","category","project","recurring","month","note"]
     writer=csv.DictWriter(out,fieldnames=cols);writer.writeheader()
     for row in rows:
-        writer.writerow({k:("'"+v if isinstance(v,str) and v.startswith(("=","+","-","@","\t","\r")) else v) for k,v in row.items()})
+        writer.writerow({k:("'"+v if isinstance(v,str) and v.startswith(("=","+","-","@","\t","\r")) else v) for k,v in row.items() if k in cols})
     return out.getvalue()
 
 
 def import_budget_csv(mem,cfg,text):
     _finance(mem,cfg)
     if not isinstance(text,str) or len(text.encode())>500000: raise ValueError("CSV limit is 500 KB.")
+    fp=hashlib.sha256(text.strip().encode("utf-8")).hexdigest()
+    with mem._lock:
+        if mem.db.execute("SELECT 1 FROM scrooge_csv_imports WHERE fingerprint=?",(fp,)).fetchone():
+            raise ValueError("Duplicate CSV import detected; identical file already imported.")
     rows=list(csv.DictReader(io.StringIO(text)))
     prepared=[]
     for r in rows:
         if r.get("kind") not in ("income","expense"): raise ValueError("CSV kind must be income or expense.")
-        prepared.append((secrets.token_hex(8),r["kind"],_number(r["amount"],0.01),_label(r.get("category")),_label(r.get("project")),int(str(r.get("recurring")).lower() in ("1","true","yes")),_month(r.get("month")),_label(r.get("note"))))
+        prepared.append((secrets.token_hex(8),r["kind"],float(_dec(_number(r["amount"],0.01))),_label(r.get("category")),_label(r.get("project")),int(str(r.get("recurring")).lower() in ("1","true","yes")),_month(r.get("month")),_label(r.get("note")),fp))
     with mem._lock,mem.db:
-        mem.db.executemany("INSERT INTO scrooge_ledger VALUES (?,?,?,?,?,?,?,?)",prepared)
-    return {"imported":len(prepared)}
+        mem.db.executemany("INSERT INTO scrooge_ledger(id,kind,amount,category,project,recurring,month,note,import_fingerprint) VALUES (?,?,?,?,?,?,?,?,?)",prepared)
+        mem.db.execute("INSERT INTO scrooge_csv_imports(fingerprint,row_count,imported_at) VALUES (?,?,?)",(fp,len(prepared),time.time()))
+    return {"imported":len(prepared),"fingerprint":fp}
 
 
 def create_order(mem,cfg,name,quantity,unit_cost,sale_price,platform_fee_pct=15,shipping_cost=0):
@@ -436,19 +524,33 @@ def list_portfolios(mem,cfg):
     return [portfolio_summary(mem,cfg,r["id"]) for r in _rows(mem,"SELECT id FROM scrooge_portfolios")]
 
 
-def portfolio_analytics(mem,cfg,portfolio_id):
-    base=portfolio_summary(mem,cfg,portfolio_id)
+def portfolio_analytics(mem,cfg,portfolio_id,market_prices=None):
+    base=portfolio_summary(mem,cfg,portfolio_id,market_prices=market_prices)
     trades=_rows(mem,"SELECT * FROM scrooge_trades WHERE portfolio_id=? ORDER BY ts,rowid",(portfolio_id,))
-    holdings={};pnl=0;wins=0;sells=0;peak=base["starting_cash"];drawdown=0
+    holdings={};pnl=Decimal("0.00");wins=0;sells=0;peak=Decimal(str(base["starting_cash"]));realized_dd=Decimal("0.00")
     for t in trades:
-        qty,cost=holdings.get(t["symbol"],(0,0))
-        q,p=t["qty"],t["price"]
+        qty,cost=holdings.get(t["symbol"],(Decimal("0"),Decimal("0")))
+        q,p=Decimal(str(t["qty"])),Decimal(str(t["price"]))
         if t["side"]=="BUY":
-            holdings[t["symbol"]]=(qty+q,(qty*cost+q*p)/(qty+q))
+            holdings[t["symbol"]]=(qty+q,((qty*cost)+(q*p))/(qty+q))
         else:
             gain=q*(p-cost);pnl+=gain;sells+=1;wins+=gain>0;holdings[t["symbol"]]=(qty-q,cost)
-            equity=base["starting_cash"]+pnl;peak=max(peak,equity);drawdown=max(drawdown,100*(peak-equity)/peak)
-    return {"realized_pnl":round(pnl,2),"closed_sells":sells,"win_rate_pct":round(100*wins/sells,2) if sells else None,"max_drawdown_pct":round(drawdown,2),"drawdown_basis":"realized equity only; no historical market marks"}
+            equity=Decimal(str(base["starting_cash"]))+pnl;peak=max(peak,equity)
+            if peak>0:realized_dd=max(realized_dd,Decimal("100")*(peak-equity)/peak)
+    mtm_dd=None
+    if market_prices and base["valuation_complete"]:
+        mtm_eq=Decimal(str(base["total_equity"]))
+        mtm_peak=max(peak,Decimal(str(base["starting_cash"])))
+        mtm_dd=float(max(Decimal("0.00"),(Decimal("100")*(mtm_peak-mtm_eq)/mtm_peak)).quantize(Decimal("0.01"))) if mtm_peak>0 else 0.0
+    return {
+        "realized_pnl":float(pnl.quantize(Decimal("0.01"))),
+        "closed_sells":sells,
+        "win_rate_pct":round(100*wins/sells,2) if sells else None,
+        "max_drawdown_pct":float(realized_dd.quantize(Decimal("0.01"))),
+        "realized_drawdown_pct":float(realized_dd.quantize(Decimal("0.01"))),
+        "marked_to_market_drawdown_pct":mtm_dd,
+        "drawdown_basis":"realized equity only; marked_to_market_drawdown_pct requires verified market_prices",
+    }
 
 
 def calculate_position_size(account,risk_pct,entry,stop):
@@ -511,3 +613,187 @@ def scrooge_cashflow(ctx):
 @skill("List upcoming and overdue local recurring bills.",params={})
 def scrooge_upcoming_bills(ctx):
     return str(upcoming_bills(ctx.memory,ctx.cfg))
+
+
+def activate_scrooge_lockdown(mem, cfg: dict[str, Any]) -> dict[str, Any]:
+    """Immediately stop external Scrooge operations, revoke pending approvals, and preserve audit logs."""
+    from . import config as _cfg, scrooge_approvals, scrooge_audit, scrooge_circuit_breaker
+    cfg["scrooge_mode"] = "lockdown"
+    cfg["lockdown"] = True
+    _cfg.save(cfg)
+    revoked = scrooge_approvals.revoke_all_pending(mem)
+    cb = scrooge_circuit_breaker.trigger_freeze_or_kill(
+        mem, cfg, state="CRITICAL_LOCKDOWN", reason="Scrooge Lockdown activated", kill_switch=True
+    )
+    scrooge_audit.record_audit(mem, "lockdown_activated", {"revoked_approvals": revoked})
+    return {"lockdown": True, "scrooge_mode": "lockdown", "revoked_approvals": revoked, "circuit_breaker": cb}
+
+
+def execute_supervised_workflow(
+    mem,
+    cfg: dict[str, Any],
+    *,
+    action_type: str,
+    action_description: str,
+    recipient: str,
+    platform: str,
+    approval_id: str,
+    financial_amount: str | float = "0.00",
+    data_shared: str = "none",
+    entity_name: str = "Owner",
+    jurisdiction: str = "US",
+    payload: dict[str, Any] | None = None,
+    spending: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Enforce the 9-step independent compliance, risk, Sentinel, Arbiter, and owner-approval gate."""
+    from . import (
+        scrooge_approvals,
+        scrooge_audit,
+        scrooge_business,
+        scrooge_circuit_breaker,
+        scrooge_compliance,
+        scrooge_fraud,
+        scrooge_risk,
+        scrooge_treasury,
+        sentinel,
+    )
+    scrooge_circuit_breaker.require_not_frozen(mem, cfg)
+    scrooge_treasury.load_treasury_policy()
+    amount = Decimal(str(financial_amount or 0))
+    if not amount.is_finite() or amount < 0:
+        raise ValueError("financial_amount must be zero or more.")
+    scrooge_risk.check_mode_permission(cfg, requires_network=True, requires_external_action=True)
+    inj = scrooge_risk.scan_untrusted_text(action_description, source=platform)
+    fraud = scrooge_fraud.scan_opportunity_fraud(action_description)
+    comp = scrooge_compliance.evaluate_compliance(
+        action_description=action_description,
+        entity_name=entity_name,
+        jurisdiction=jurisdiction,
+    )
+    risk = scrooge_risk.evaluate_action_risk(
+        action_type=action_type,
+        financial_amount=float(financial_amount or 0),
+        shares_pii=(data_shared != "none"),
+        external_upload=(action_type == "upload_external_file"),
+        fraud_flagged=fraud["flagged"],
+        compliance_passed=comp["passed"],
+        injection_detected=inj["injection_detected"],
+    )
+    if risk["blocked"]:
+        scrooge_audit.record_audit(mem, "workflow_blocked", {"action_type": action_type, "risk": risk})
+        raise PermissionError(f"Blocked by Scrooge Risk/Compliance/Fraud gate: {risk['factors']}")
+    posture = sentinel.audit_posture(cfg)
+    if posture.get("lockdown"):
+        raise PermissionError("Blocked by Sentinel: Lockdown is active.")
+    action = {"action_type": action_type, "recipient": recipient, "platform": platform, "data_shared": data_shared, "payload": payload}
+    reservation = None
+    if scrooge_approvals.spending_terms(action_type, platform, amount, spending):
+        reservation = scrooge_business.reserve_spending(
+            mem, cfg, approval_id=approval_id, amount_usd=amount, spending=spending, **action)
+        scrooge_business.settle_spending(mem, cfg, reservation["id"], amount)
+    else:
+        scrooge_approvals.consume_approval(mem, cfg, approval_id, financial_amount=amount, **action)
+    scrooge_audit.record_audit(
+        mem,
+        "workflow_executed",
+        {"approval_id": approval_id, "action_type": action_type, "platform": platform},
+    )
+    return {
+        "executed": True,
+        "simulated": True,
+        "spending_id": reservation["id"] if reservation else "",
+        "approval_id": approval_id,
+        "action_type": action_type,
+        "platform": platform,
+        "sentinel_checks": len(posture.get("checks", [])),
+        "compliance_version": comp["policy_version"],
+    }
+
+
+def dashboard_state(mem, cfg: dict[str, Any]) -> dict[str, Any]:
+    """Return full Scrooge 2.0 dashboard state, distinguishing real vs simulated/projected data."""
+    domains.check_domain_access(cfg, "finance", write=False)
+    init_db(mem)
+    from . import (
+        owner_auth,
+        scrooge_accounting,
+        scrooge_approvals,
+        scrooge_audit,
+        scrooge_business,
+        scrooge_capital,
+        scrooge_circuit_breaker,
+        scrooge_compliance,
+        scrooge_creative,
+        scrooge_freelance,
+        scrooge_markets,
+        scrooge_products,
+        scrooge_readiness,
+        scrooge_recurring,
+        scrooge_risk,
+        scrooge_savings,
+        scrooge_scout,
+        scrooge_treasury,
+    )
+    # A refused policy blocks actions. The dashboard still opens, so that the owner can see why and repair it.
+    policies, problems = {}, []
+    for name, load in (("compliance", scrooge_compliance.load_verified_policy), ("treasury", scrooge_treasury.load_treasury_policy)):
+        try:
+            policies[name] = load()
+        except PermissionError as error:
+            policies[name] = {}
+            problems.append(str(error))
+    acc = scrooge_accounting.accounting_summary(mem, cfg)
+    approvals = scrooge_approvals.list_approvals(mem)
+    pending_approvals = [a for a in approvals if a["status"] == "pending"]
+    freelance = scrooge_freelance.list_opportunities(mem, cfg)
+    scam_warnings = [j for j in freelance if j.get("scam_warnings_json") not in ("[]", "", None)]
+    return {
+        "enabled": True,
+        "mode": scrooge_risk.current_mode(cfg),
+        "lockdown": bool(cfg.get("lockdown")),
+        "real_money_execution": False,
+        "policy_version": policies["compliance"].get("version"),
+        "policy_problems": problems,
+        "owner": owner_auth.status(),
+        "readiness": scrooge_readiness.assess_readiness(mem, cfg),
+        "accounting": acc,
+        "cashflow": cashflow_summary(mem, cfg),
+        "orders": list_orders(mem, cfg),
+        "bills": upcoming_bills(mem, cfg),
+        "goals": list_goals(mem, cfg),
+        "portfolios_simulated": list_portfolios(mem, cfg),
+        "freelance_opportunities": freelance,
+        "scout_opportunities": scrooge_scout.list_scout_opportunities(mem, cfg),
+        "savings_analysis": scrooge_savings.analyze_savings(mem, cfg),
+        "recurring_streams": scrooge_recurring.list_recurring_streams(mem, cfg),
+        "digital_products": scrooge_products.list_products(mem, cfg),
+        "creative_staged": scrooge_creative.list_staged_assets(mem, cfg),
+        "projects": scrooge_business.list_projects(mem, cfg),
+        "spending_limits": scrooge_business.get_spending_limits(mem, cfg),
+        "spending": scrooge_business.list_spending(mem, cfg, limit=20),
+        "market_allowlist": scrooge_markets.list_market_allowlist(mem, cfg),
+        "pending_approvals": pending_approvals,
+        "scam_warnings_count": len(scam_warnings),
+        "audit_chain": scrooge_audit.verify_audit_chain(mem),
+        "recent_audit": scrooge_audit.list_audit(mem, limit=20),
+        "treasury_guard": {
+            "policy": policies["treasury"],
+            "protected_principal_usd": str(scrooge_treasury.protected_principal_total(mem, cfg)),
+            "capital_state": scrooge_capital.get_capital_state(mem, cfg),
+            "circuit_breaker": scrooge_circuit_breaker.get_circuit_state(mem, cfg),
+            "incidents": scrooge_circuit_breaker.list_incidents(mem, cfg),
+        },
+    }
+
+
+@skill("Run deterministic Scrooge compliance and sanctions check.", params={"action": ("string", "Action description", True), "entity": ("string", "Entity or counterparty", False), "jurisdiction": ("string", "Jurisdiction code", False)})
+def scrooge_compliance_check(ctx, action, entity="Owner", jurisdiction="US"):
+    domains.check_domain_access(ctx.cfg, "finance", write=False)
+    from . import scrooge_compliance
+    return str(scrooge_compliance.evaluate_compliance(action_description=action, entity_name=entity, jurisdiction=jurisdiction))
+
+
+@skill("Summarize Scrooge 2.0 dashboard status.", params={})
+def scrooge_dashboard(ctx):
+    return str(dashboard_state(ctx.memory, ctx.cfg))
+
