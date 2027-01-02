@@ -1187,7 +1187,7 @@ def audit(app, cfg, code, files, open_url):
                     risks="The file leaves this computer.", payload={"file": "example.png", "note": "long text " * 40 + "END"},
                     financial_amount="1.00", spending={"purpose": "Example listing"})
                     for name in ("First client", "Second client"))
-                page.goto(url)
+                page.goto(open_url())
                 page.evaluate("document.getElementById('scrooge-panel').open = true")
                 page.locator("#finance-refresh").click()
                 card = page.locator(f"[data-approval='{one['id']}']")
