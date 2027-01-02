@@ -20,11 +20,12 @@ from unittest.mock import MagicMock, patch
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
-from jarvis import config, memory, net, nomad, owner_auth, scrooge_approvals, setupwizard, webui
+from jarvis import config, memory, net, nomad, owner_auth, scrooge_approvals, secure, setupwizard, webui
 from jarvis.__main__ import App
 
 OUT = Path("hud-captures")
 RESULTS = []
+OWNER_PASSPHRASE = "synthetic owner passphrase"
 
 
 def check(control, action, expected):
@@ -111,7 +112,7 @@ def build(home):
     return app, cfg, code, files
 
 
-def audit(app, cfg, code, files, url):
+def audit(app, cfg, code, files, open_url):
     with sync_playwright() as playwright:
         # Chrome's screen-share picker is auto-answered here, which a real user does by hand.
         browser = playwright.chromium.launch(
@@ -129,7 +130,7 @@ def audit(app, cfg, code, files, url):
             dialog.accept() if answers["accept"] else dialog.dismiss()
 
         page.on("dialog", on_dialog)
-        page.goto(url)
+        page.goto(open_url())
         page.wait_for_function("typeof es !== 'undefined' && es.readyState === EventSource.OPEN")
 
         # ---------------------------------------------------------------- setup wizard
@@ -508,9 +509,14 @@ def audit(app, cfg, code, files, url):
         @check("Read briefing", "Briefing mode, click", "briefing reply appears")
         def _():
             page.locator("#mode").select_option("briefing")
+            replies = page.locator("#log .jarvis").count()
             page.get_by_role("button", name="Read briefing").click()
-            expect(last_reply(page)).not_to_have_text("Of course.")
+            expect(page.locator("#log .jarvis")).to_have_count(replies + 1, timeout=15000)
+            expect(page.locator("#stream-draft")).to_be_hidden(timeout=15000)
+            assert app._turn_lock.acquire(timeout=10)
+            app._turn_lock.release()
             text = last_reply(page).inner_text()
+            assert "failed" not in text.lower(), text[:200]
             page.locator("#mode").select_option("everyday")
             return text[:80]
 
@@ -895,11 +901,29 @@ def audit(app, cfg, code, files, url):
             expect(page.locator("#setup-status")).to_contain_text("Saved")
             until(lambda: json.loads(config.CONFIG_PATH.read_text()).get("ocr_enabled") is True)
 
-        @check("Sentinel security & MCP", "run local security audit, reject shell MCP, register and remove valid MCP", "defensive checks pass, shell rejected, disabled server added and removed")
+        @check("Sentinel security & MCP", "run local security audit, reject shell MCP, register and remove valid MCP", "audit evidence counts and rows match, shell rejected, disabled server added and removed")
         def _():
             page.locator("#sentinel-panel summary").click()
-            page.locator("#sentinel-refresh").click()
-            expect(page.locator("#sentinel-status")).to_contain_text("defensive checks completed")
+            with page.expect_response(lambda response: response.url.endswith("/api/security")
+                                      and response.request.method == "GET") as audit_response:
+                page.locator("#sentinel-refresh").click()
+            response = audit_response.value
+            assert response.ok, "security audit request failed"
+            checks = response.json()["checks"]
+            assert checks, "security audit returned no checks"
+            assert not any(item["status"] == "fail" for item in checks), "security enforcement check failed"
+            verified = sum(item["status"] == "pass" and item["verification_level"] in
+                           ("tested_enforcement", "observed_runtime_state") for item in checks)
+            assert verified > 0, "security audit returned no verified evidence"
+            expect(page.locator("#sentinel-status")).to_have_text(
+                f"{len(checks)} security checks completed ({verified} verified with runtime/enforcement evidence)."
+            )
+            rows = page.locator("#sentinel-list > .memory-row")
+            expect(rows).to_have_count(len(checks))
+            for index, item in enumerate(checks):
+                status = item["status"].upper().replace("_", " ")
+                level = item["verification_level"].replace("_", " ")
+                expect(rows.nth(index)).to_contain_text(f"[{status} · {level}] {item['label']}")
             expect(page.locator("#sentinel-list")).to_contain_text("HUD loopback binding")
             page.locator("#mcp-refresh").click()
             expect(page.locator("#mcp-list")).to_contain_text("No local MCP servers configured")
@@ -952,6 +976,108 @@ def audit(app, cfg, code, files, url):
             page.locator("#feed-sub-list").get_by_role("button", name="Remove feed").click()
             expect(page.locator("#feed-sub-list")).to_contain_text("No saved feed subscriptions")
             page.locator("#connections-panel summary").click()
+
+        @check("Connect live test", "pair a recipient, send a mocked live test, enter the received code, revoke", "only the received code approves the recipient, and local alerts show in the HUD")
+        def _():
+            gw, sent, saved = app._get_notifications(), [], dict(app.cfg)
+
+            class Reply:
+                def read(self, _size=-1): return b'{"ok": true}'
+                def __enter__(self): return self
+                def __exit__(self, *_args): return False
+
+            def mocked_telegram(request, _cfg, **_options):
+                sent.append(json.loads(request.data)["text"])
+                return Reply()
+
+            real = gw._get_secret, gw._http_opener
+            gw._get_secret = lambda name, default="": {"telegram_bot_token": "synthetic-token"}.get(name, default)
+            gw._http_opener = mocked_telegram
+            app.cfg.update(allow_internet_tools=True, connect_external_enabled=True,
+                           connect_enabled_providers={"telegram_bot": True})
+            status, row = page.locator("#connect-status"), page.locator("#connect-recipients-list")
+            try:
+                page.locator("#notifications-panel summary").click()
+                page.locator("#connect-rcpt-provider").select_option("telegram_bot")
+                page.locator("#connect-rcpt-label").fill("Audit phone")
+                page.locator("#connect-rcpt-dest").fill("112233445")
+                page.locator("#connect-passphrase").fill("wrong passphrase")
+                page.locator("#connect-recipient-form button").click()
+                expect(status).to_contain_text("passphrase is not correct")
+                page.locator("#connect-passphrase").fill(OWNER_PASSPHRASE)
+                page.locator("#connect-recipient-form button").click()
+                expect(status).to_contain_text("Pairing code:")
+                row.get_by_label("Confirm pairing code for Audit phone").fill(status.inner_text()[-6:])
+                row.get_by_role("button", name="Confirm pairing code").click()
+                expect(row).to_contain_text("VERIFIED · UNTESTED")
+                row.get_by_role("button", name="Send live test").click()
+                expect(status).to_contain_text("Enter the code from that message")
+                code = sent[0].split("Test code ")[1][:9]
+                assert code not in page.locator("body").inner_text(), "the HUD must not show the code it sent"
+                received = row.get_by_label("Confirm received code for Audit phone")
+                received.fill("AAAA-AAAA")
+                row.get_by_role("button", name="Confirm received code").click()
+                expect(status).to_contain_text("does not match")
+                received.fill(code)
+                row.get_by_role("button", name="Confirm received code").click()
+                expect(row).to_contain_text("VERIFIED · TESTED")
+                row.get_by_role("button", name="Revoke").click()
+                expect(row).to_contain_text("REVOKED")
+                page.locator("#connect-send-test").click()
+                expect(page.locator("#log")).to_contain_text("JARVIS Connect Test Notification")
+                assert len(sent) == 1, f"expected one mocked message, got {len(sent)}"
+                page.locator("#notifications-panel summary").click()
+            finally:
+                gw._get_secret, gw._http_opener = real
+                app.cfg.clear()
+                app.cfg.update(saved)
+
+        @check("Owner recovery", "use the kill switch, try the Lockdown button, recover in two steps", "only the owner passphrase ends the incident, and Lockdown stays on until turned off")
+        def _():
+            page.locator("#sentinel-panel summary").click()
+            expect(page.locator("#recovery-status")).to_contain_text("No incident is active")
+            expect(page.locator("#recovery-form")).to_be_hidden()
+            page.locator("#sentinel-kill-switch").click()
+            expect(page.locator("#sentinel-status")).to_contain_text("Open Jarvis again")
+            page.reload()  # A reload must not sign the page in again.
+            expect(page.locator("#signed-out")).to_contain_text("not signed in")
+            page.goto(open_url())
+            expect(page.locator("#signed-out")).to_be_hidden()
+            page.wait_for_function("es.readyState === EventSource.OPEN")
+            expect(page.locator("#t-lock")).to_have_text("Lockdown ON")
+            page.locator("#t-lock").click()
+            expect(page.locator("#log")).to_contain_text("Use owner recovery in the Sentinel panel")
+            assert app.cfg["lockdown"] is True
+            page.locator("#sentinel-panel summary").click()
+            status, form, change = (page.locator(f"#recovery-{name}") for name in ("status", "form", "change"))
+            expect(status).to_contain_text("Step 1 of 2")
+
+            def submit(passphrase):
+                page.locator("#recovery-reason").fill("Audit check")
+                page.locator("#recovery-passphrase").fill(passphrase)
+                form.get_by_role("button", name="Check passphrase").click()
+
+            submit("wrong passphrase")
+            expect(status).to_contain_text("passphrase is not correct")
+            expect(change).to_be_hidden()
+            submit(OWNER_PASSPHRASE)
+            expect(change).to_contain_text("from LOCKDOWN to RECOVERY_REVIEW")
+            assert page.locator("#recovery-passphrase").input_value() == "", "the passphrase must not stay in the page"
+            page.screenshot(path=OUT / "audit-owner-recovery.png")
+            page.locator("#recovery-cancel").click()
+            expect(status).to_contain_text("Nothing was changed")
+            submit(OWNER_PASSPHRASE)
+            page.locator("#recovery-apply").click()
+            expect(status).to_contain_text("Step 2 of 2")
+            submit(OWNER_PASSPHRASE)
+            expect(change).to_contain_text("from RECOVERY_REVIEW to NORMAL")
+            page.locator("#recovery-apply").click()
+            expect(status).to_contain_text("Lockdown is still on")
+            assert app.cfg["lockdown"] is True
+            page.locator("#t-lock").click()
+            expect(page.locator("#t-lock")).to_have_text("Lockdown")
+            assert app.cfg["lockdown"] is False
+            page.locator("#sentinel-panel summary").click()
 
         @check("Hardware, Modes & Temp chat", "inspect hardware, test Research/Cybersecurity/Both, toggle Temp chat", "hardware summary shown, new modes/assistant work, temporary chat toggles")
         def _():
@@ -1052,9 +1178,7 @@ def audit(app, cfg, code, files, url):
         @check("Money Mode approvals", "review a made-up action, wrong passphrase, approve, deny",
                "complete action shown; only the owner passphrase approves it")
         def _():
-            passphrase = "synthetic audit passphrase"
-            with patch.object(owner_auth, "SCRYPT_N", 2**4):
-                owner_auth.enroll(passphrase)
+            passphrase = OWNER_PASSPHRASE  # One owner, set up by an earlier check.
             granted = dict(app.cfg.get("domain_permissions") or {})
             app.cfg["domain_permissions"] = {**granted, "finance": True}
             try:
@@ -1063,7 +1187,7 @@ def audit(app, cfg, code, files, url):
                     risks="The file leaves this computer.", payload={"file": "example.png", "note": "long text " * 40 + "END"},
                     financial_amount="1.00", spending={"purpose": "Example listing"})
                     for name in ("First client", "Second client"))
-                page.goto(url)
+                page.goto(open_url())
                 page.evaluate("document.getElementById('scrooge-panel').open = true")
                 page.locator("#finance-refresh").click()
                 card = page.locator(f"[data-approval='{one['id']}']")
@@ -1153,13 +1277,16 @@ def main():
                 patch.object(setupwizard, "ollama_models_dir", lambda: home):
             from jarvis import recovery
             with patch.object(recovery, "BACKUP_DIR", home / "backups", create=True):
+                if os.name != "nt":  # Windows uses real DPAPI. Elsewhere a stand-in lets the pairing form run.
+                    patch.object(secure, "_dpapi", lambda data, encrypt: data[::-1]).start()
+                owner_auth.enroll(OWNER_PASSPHRASE)
                 app, cfg, code, files = build(home)
                 with socket.socket() as probe:
                     probe.bind(("127.0.0.1", 0))
                     port = probe.getsockname()[1]
                 server = webui.serve(app, port)
                 try:
-                    audit(app, cfg, code, files, f"http://127.0.0.1:{port}")
+                    audit(app, cfg, code, files, server.open_url)
                 except Exception:
                     traceback.print_exc()
                     RESULTS.append(("Audit run", "complete", "no page errors", "FAIL", "see log"))

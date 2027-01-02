@@ -6,10 +6,10 @@
 import time
 import pytest
 
-from jarvis import companion, config, geospatial, memory, net, skills
+from jarvis import owner_auth, companion, config, geospatial, memory, net, skills
 
 
-def test_companion_pairing_rate_limit_expiration_revocation_and_commands(tmp_path, monkeypatch):
+def test_companion_pairing_rate_limit_expiration_revocation_and_commands(tmp_path, monkeypatch, owner):
     monkeypatch.setattr(memory, "DB_PATH", tmp_path / "mem.db")
     companion.reset_rate_limiter()
     mem = memory.Memory()
@@ -19,11 +19,11 @@ def test_companion_pairing_rate_limit_expiration_revocation_and_commands(tmp_pat
     # MUST be disabled by default
     assert companion.is_enabled(cfg) is False
     with pytest.raises(PermissionError, match="disabled"):
-        companion.create_pairing_code(cfg)
+        companion.create_pairing_code(cfg, owner_passphrase=owner[0])
 
     # Explicit opt-in enables pairing
     cfg["remote_companion_enabled"] = True
-    code_info = companion.create_pairing_code(cfg)
+    code_info = companion.create_pairing_code(cfg, owner_passphrase=owner[0])
     assert len(code_info["code"]) == 6
 
     # Failed pairing rate limiting after MAX_PAIR_FAILURES wrong attempts
@@ -34,7 +34,7 @@ def test_companion_pairing_rate_limit_expiration_revocation_and_commands(tmp_pat
         companion.complete_pairing(mem, cfg, code="000000", device_name="Attacker", client_id="bad_ip")
 
     # Fresh code pairs cleanly with custom short TTL
-    code_info2 = companion.create_pairing_code(cfg)
+    code_info2 = companion.create_pairing_code(cfg, owner_passphrase=owner[0])
     paired = companion.complete_pairing(
         mem, cfg, code=code_info2["code"], device_name="Pixel 9", platform="android",
         token_ttl_seconds=120, client_id="good_ip",
@@ -82,7 +82,7 @@ def test_geospatial_offline_geodesy_sar_grid_and_fail_closed_feeds():
         geospatial.fetch_public_feed(cfg, "usgs_earthquakes")
 
 
-def test_companion_end_to_end_against_live_desktop_server(tmp_path, monkeypatch):
+def test_companion_end_to_end_against_live_desktop_server(tmp_path, monkeypatch, owner):
     import json
     import re
     import socket
@@ -98,6 +98,7 @@ def test_companion_end_to_end_against_live_desktop_server(tmp_path, monkeypatch)
     (tmp_path / "notes").mkdir(exist_ok=True)
     config.save(cfg)
 
+    owner_auth.enroll(owner[0])  # This test uses its own data folder.
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -106,7 +107,7 @@ def test_companion_end_to_end_against_live_desktop_server(tmp_path, monkeypatch)
     server = webui.serve(app, port)
     base = f"http://127.0.0.1:{port}"
     try:
-        html = urllib.request.urlopen(base + "/", timeout=5).read().decode("utf-8")
+        html = urllib.request.urlopen(server.open_url(), timeout=5).read().decode("utf-8")
         key = re.search(r"\bKEY\s*=\s*['\"]([^'\"]+)['\"]", html).group(1)
         hdrs = {"X-Jarvis-Key": key, "Origin": base, "Content-Type": "application/json"}
 
@@ -115,7 +116,7 @@ def test_companion_end_to_end_against_live_desktop_server(tmp_path, monkeypatch)
             with urllib.request.urlopen(req, timeout=5) as resp:
                 return json.loads(resp.read())
 
-        code = _post({"action": "pair_code"})["code"]
+        code = _post({"action": "pair_code", "owner_passphrase": owner[0]})["code"]
         paired = _post({"action": "complete_pair", "code": code, "device_name": "Pixel Test", "platform": "android"})
         tok = paired["token"]
 

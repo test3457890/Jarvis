@@ -159,7 +159,7 @@ def test_hud_mode_theme_and_confirmation(isolated_app, monkeypatch):
     server = webui.serve(app, port)
     url = f"http://127.0.0.1:{port}"
     try:
-        with urllib.request.urlopen(url, timeout=5) as data:
+        with urllib.request.urlopen(server.open_url(), timeout=5) as data:
             html = data.read().decode()
             assert "fonts.googleapis.com" not in data.headers["Content-Security-Policy"]
             assert "Technical Utility for Knowledge and Insight" in html

@@ -43,7 +43,7 @@ def server(monkeypatch):
         port = probe.getsockname()[1]
     service = webui.serve(app, port)
     connection = http.client.HTTPConnection('127.0.0.1', port, timeout=2)
-    connection.request('GET', '/')
+    connection.request('GET', service.open_url().partition(str(port))[2])
     page = connection.getresponse().read().decode()
     key = page.split('const KEY = "')[1].split('"')[0]
     connection.close()

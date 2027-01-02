@@ -322,7 +322,8 @@ Keys are entered through hidden prompts and stored with Windows DPAPI.
 - **Encrypted secrets:** your Canvas link, token and email password are locked to your
   Windows account (DPAPI). They're never stored in plain text.
 - **This PC only:** the HUD listens only on 127.0.0.1, needs a per-session key, and
-  rejects other websites and spoofed hosts.
+  rejects other websites and spoofed hosts. The address alone does not sign you in. Use the
+  shortcut, or `python -m jarvis open` when Jarvis is already running.
 - **Code workspace:** Jarvis confines its file editing tools to the configured code
   folder. Python and JavaScript runs have a 60-second timeout.
 - **Audit log:** every outside action is recorded in `%APPDATA%\Jarvis\actions.log`.

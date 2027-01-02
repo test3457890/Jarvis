@@ -165,6 +165,30 @@ DEFAULTS = {
     "domain_permissions": {},
     # Mobile companion pairing: disabled by default, never exposed to public internet.
     "remote_companion_enabled": False,
+    # Sentinel Privacy Shield: monitoring, paid breach APIs, and remote ops are disabled by default.
+    "sentinel_monitoring_enabled": False,
+    "sentinel_breach_providers": {},
+    "sentinel_remote_enabled": False,
+    "sentinel_remote_reviewed": False,
+    "sentinel_approved_scan_workspaces": [],
+    "sentinel_vault_auto_lock_seconds": 300,
+    "session_ttl_seconds": 14400,
+    # JARVIS Connect: local desktop notifications default; external providers disabled & paid budgets $0.00.
+    "connect_external_enabled": False,
+    "connect_default_provider": "local_desktop",
+    "connect_enabled_providers": {},
+    "connect_enabled_assistants": {},
+    "connect_monthly_budget_usd": {"whatsapp_cloud": 0.0, "authorized_sms": 0.0},
+    # Owner-set price per message, used when it is higher than the built-in estimate or the country is not US/Canada.
+    "connect_cost_per_message_usd": {},
+    "connect_quiet_hours_enabled": False,
+    "connect_quiet_hours": [22, 7],
+    "connect_quiet_hours_allow_critical": True,
+    "connect_dedup_window_seconds": 900,
+    "connect_rate_limit_per_hour": 20,
+    "connect_ntfy_server_url": "",
+    "connect_whatsapp_phone_number_id": "",
+    "connect_whatsapp_template": "jarvis_alert",
     # Privacy & conversation state
     "temporary_chat": False,
     "active_project": "",

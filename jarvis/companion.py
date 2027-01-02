@@ -16,7 +16,7 @@ import secrets
 import threading
 import time
 
-from . import secure, skills
+from . import owner_auth, secure, skills
 
 PAIR_TTL_SECONDS = 120
 DEFAULT_TOKEN_TTL_SECONDS = 30 * 86400
@@ -61,17 +61,27 @@ def _hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def create_pairing_code(cfg: dict) -> dict:
-    """Generate a single-use 6-digit pairing code valid for 120 seconds (opt-in only)."""
+def create_pairing_code(cfg: dict, *, owner_passphrase: str) -> dict:
+    """Generate a single-use 6-digit pairing code valid for 120 seconds (opt-in only). Needs the owner."""
     global _PENDING_CODE
     if not is_enabled(cfg):
         raise PermissionError("Mobile companion pairing is disabled by default (or blocked by Lockdown).")
+    owner_auth.require_owner(owner_passphrase, "companion_pairing")
     code = f"{secrets.randbelow(900000) + 100000}"
     expires = time.time() + PAIR_TTL_SECONDS
     with _PAIR_LOCK:
+        if not is_enabled(cfg):  # Lockdown can start while the passphrase is being checked.
+            raise PermissionError("Mobile companion pairing was blocked by Lockdown.")
         _PENDING_CODE = {"code": code, "expires": expires}
     secure.audit("companion_pair_code_created", {"expires_in_s": PAIR_TTL_SECONDS})
     return {"code": code, "expires_in_s": PAIR_TTL_SECONDS}
+
+
+def cancel_pairing() -> None:
+    """Forget a code that is still waiting, for example when Lockdown starts."""
+    global _PENDING_CODE
+    with _PAIR_LOCK:
+        _PENDING_CODE = None
 
 
 def complete_pairing(
@@ -97,6 +107,8 @@ def complete_pairing(
     ttl = max(60, min(int(token_ttl_seconds), 90 * 86400))
 
     with _PAIR_LOCK:
+        if not is_enabled(cfg):
+            raise PermissionError("Mobile companion pairing is disabled.")
         pending = _PENDING_CODE
         valid = bool(pending and time.time() <= pending["expires"] and secrets.compare_digest(str(code or ""), pending["code"]))
         if not valid:
@@ -107,17 +119,17 @@ def complete_pairing(
             secure.audit("companion_pair_failed", {"client": client_id})
             raise PermissionError("Invalid or expired pairing code.")
         _PENDING_CODE = None
-
-    device_id = f"dev-{secrets.token_hex(4)}"
-    raw_token = secrets.token_urlsafe(32)
-    now = time.time()
-    expires_at = now + ttl
-    with mem._lock:
-        mem.db.execute(
-            "INSERT INTO paired_devices (id, name, platform, token_hash, paired_at, last_seen, expires_at, revoked) VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
-            (device_id, clean_name, plat, _hash_token(raw_token), now, now, expires_at),
-        )
-        mem.db.commit()
+        # Still under the pairing lock, so a Lockdown comes either before the code is used or after the device is listed.
+        device_id = f"dev-{secrets.token_hex(4)}"
+        raw_token = secrets.token_urlsafe(32)
+        now = time.time()
+        expires_at = now + ttl
+        with mem._lock:
+            mem.db.execute(
+                "INSERT INTO paired_devices (id, name, platform, token_hash, paired_at, last_seen, expires_at, revoked) VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
+                (device_id, clean_name, plat, _hash_token(raw_token), now, now, expires_at),
+            )
+            mem.db.commit()
     secure.audit("companion_device_paired", {"id": device_id, "platform": plat, "ttl_s": ttl})
     return {
         "device_id": device_id,

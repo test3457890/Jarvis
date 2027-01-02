@@ -112,7 +112,7 @@ def test_voice_studio_http_api_auth_save_reset_and_lockdown(tmp_path, monkeypatc
             urllib.request.urlopen(base + "/api/voice-studio", timeout=5)
         assert exc.value.code == 403
 
-        html = urllib.request.urlopen(base + "/", timeout=5).read().decode("utf-8")
+        html = urllib.request.urlopen(server.open_url(), timeout=5).read().decode("utf-8")
         key = re.search(r"\bKEY\s*=\s*['\"]([^'\"]+)['\"]", html).group(1)
         hdrs = {"X-Jarvis-Key": key, "Origin": base, "Content-Type": "application/json"}
 
