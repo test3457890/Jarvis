@@ -57,6 +57,7 @@ def test_http_uia_approval_is_bound_to_exact_action_and_expires(monkeypatch):
     app = object.__new__(jarvis_main.App)
     app.cfg = dict(config.DEFAULTS, lockdown=False)
     app._sensitive_lock = threading.Lock()
+    app._turn_lock = threading.Lock()
     app._sensitive_pending = None
     events = []
     app.emit = lambda kind, data: events.append((kind, data))
