@@ -666,6 +666,9 @@ class App:
             if self.cfg["lockdown"] and self.brain.ctx.pending:
                 self.brain.ctx.pending = None
                 self.brain.ctx.on_pending(None)
+            if self.cfg["lockdown"]:
+                from . import scrooge_approvals
+                scrooge_approvals.revoke_all_pending(self.memory)
             secure.audit("lockdown_toggled", {"enabled": self.cfg["lockdown"]})
         elif what == "temporary_chat":
             self.cfg["temporary_chat"] = not self.cfg.get("temporary_chat", False)
@@ -2222,6 +2225,10 @@ class App:
                    "expires_at": time.monotonic() + 60, "execute": execute}
         with self._sensitive_lock:
             self._sensitive_pending = pending
+        if self._incident_active():  # Checked after storing it, so that an incident at the same moment cannot be missed.
+            with self._sensitive_lock:
+                self._sensitive_pending = None
+            raise PermissionError("Blocked while an incident is contained.")
         self.emit("pending", {"id": pending["id"], "text": pending["summary"]})
         return {"pending": True, "id": pending["id"], "summary": pending["summary"]}
 

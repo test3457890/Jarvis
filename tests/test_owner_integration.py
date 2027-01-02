@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from jarvis import scrooge_approvals as approvals, scrooge_business as business
+from jarvis import config, scrooge_approvals as approvals, scrooge_business as business
 from tests.test_hud_sign_in import call, hud, page_key  # noqa: F401
 
 ACTION = {"action_type": "pay_platform_fee", "recipient": "Shop", "platform": "shop"}
@@ -61,6 +61,7 @@ def test_containment_withdraws_spending_approvals_for_good(money):
     with pytest.raises(PermissionError):
         reserve(money, request)
     money.app.cfg["lockdown"] = False  # As after an owner recovery.
+    config.save(money.app.cfg)
     for item in (request, waiting):
         assert status(money, item) == "revoked"
         with pytest.raises(PermissionError, match="revoked"):
@@ -72,6 +73,7 @@ def test_reserving_while_an_incident_starts_ends_in_one_clean_state(money):
     """Either the money was reserved before the incident, or nothing was. An approval is never left usable."""
     for _ in range(8):
         money.app.cfg["lockdown"] = False
+        config.save(money.app.cfg)
         request, before, gate = ask(money), reservations(money), threading.Barrier(2)
         approvals.decide_approval(money.app.memory, money.app.cfg, request["id"], approve=True, owner_passphrase=money.key,
                                   action_hash=request["action_hash"])
@@ -89,3 +91,65 @@ def test_reserving_while_an_incident_starts_ends_in_one_clean_state(money):
             expected = ("revoked", before)
         thread.join()
         assert (status(money, request), reservations(money)) == expected
+
+
+def recover(server):
+    """End a contained incident in the two steps that the owner takes, then turn off Lockdown."""
+    shield = server.app._get_sentinel_shield()
+    for target in ("RECOVERY_REVIEW", "NORMAL"):
+        token = shield.issue_recovery_challenge(owner_passphrase=server.key, target_state=target)["recovery_token"]
+        shield.transition_incident_state(server.app.cfg, target, reason="reviewed", recovery_token=token)
+    server.app.toggle("lockdown")
+    assert not server.app.cfg["lockdown"] and not server.app._incident_active()
+
+
+@pytest.mark.parametrize("recovered", [False, True])
+def test_a_request_that_was_being_prepared_during_an_incident_is_never_stored(money, monkeypatch, recovered):
+    """The request stops between its first checks and storing. The whole incident, and its recovery, happen in that gap."""
+    before, reached, go, out = ask(money), threading.Event(), threading.Event(), []
+    real = approvals.compute_action_hash
+
+    def paused(**kwargs):
+        if threading.current_thread().name == "request":
+            reached.set()
+            assert go.wait(20)
+        return real(**kwargs)
+    monkeypatch.setattr(approvals, "compute_action_hash", paused)
+
+    def work():
+        try:
+            ask(money)
+            out.append("stored")
+        except PermissionError:
+            out.append("refused")
+    thread = threading.Thread(target=work, name="request")
+    thread.start()
+    assert reached.wait(20)
+    money.app._get_sentinel_shield().transition_incident_state(money.app.cfg, "LOCKDOWN", reason="test")
+    if recovered:
+        recover(money)
+    go.set()
+    thread.join(20)
+    assert out == ["refused"]
+    if not recovered:
+        recover(money)
+    left = money.app.memory.db.execute("SELECT id, status FROM scrooge_approvals").fetchall()
+    assert left == [(before["id"], "revoked")]
+    assert ask(money)["status"] == "pending"  # After recovery the owner can be asked again.
+
+
+def test_no_other_waiting_action_can_be_created_during_an_incident(money):
+    app, done = money.app, []
+    shield = app._get_sentinel_shield()
+    old = shield.queue_pending_action("footprint_submission", "made up")
+    app._queue_sensitive_action("made up", lambda: done.append(1))
+    shield.transition_incident_state(app.cfg, "LOCKDOWN", reason="test")
+    assert app._sensitive_pending is None
+    with pytest.raises(PermissionError):
+        shield.queue_pending_action("footprint_submission", "made up")
+    with pytest.raises(PermissionError):
+        app._queue_sensitive_action("made up", lambda: done.append(1))
+    assert app._sensitive_pending is None
+    recover(money)
+    assert [(a["id"], a["status"]) for a in shield.list_pending_actions()] == [(old["id"], "revoked")]
+    assert app._queue_sensitive_action("made up", lambda: done.append(1))["pending"] and not done

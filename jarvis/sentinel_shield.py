@@ -1708,7 +1708,9 @@ class SentinelShield:
         nonce = secrets.token_urlsafe(18)
         now = _now_iso()
         clean_summary = redact_notification_text(str(summary or "").strip())[:300]
-        with self._lock:
+        with self._lock:  # Containment holds this lock too, so it comes either before this check or after the insert.
+            if self.containment_active():
+                raise PermissionError("No approval can be requested while an incident is contained.")
             self._db.execute(
                 "INSERT INTO pending_actions(id, ts, action_type, summary, nonce, status) VALUES (?, ?, ?, ?, ?, 'pending')",
                 (pid, now, str(action_type or "")[:60], clean_summary, nonce),
