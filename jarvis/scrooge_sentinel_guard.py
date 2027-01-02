@@ -95,6 +95,8 @@ def strip_image_metadata(image_bytes: bytes) -> bytes:
         options: dict[str, Any] = {} if kind == "PNG" else {"quality": 95}
         if img.mode == "P":
             clean.putpalette(img.getpalette("RGB"), "RGB")
+            if img.palette.mode == "RGBA":  # Since Pillow 13.1, the palette itself holds the transparency.
+                options["transparency"] = bytes(img.getpalette("RGBA")[3::4])
         if kind == "PNG" and source.info.get("transparency") is not None:
             options["transparency"] = source.info["transparency"]
         out = io.BytesIO()
