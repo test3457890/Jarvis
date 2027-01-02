@@ -1987,7 +1987,8 @@ class App:
         if text.strip().casefold().rstrip('.!?') in ("stop", "/stop", "cancel reply"):
             self.handle(text)
             return True
-        if not self._turn_lock.acquire(blocking=False):
+        # A reply shows a moment before its turn ends. Wait for that moment, so a quick next request is not refused.
+        if not self._turn_lock.acquire(timeout=0.5):
             return False
         try:
             threading.Thread(target=self._run_handle, args=(text, "", "typed"), daemon=True).start()
