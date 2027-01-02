@@ -14,6 +14,12 @@
 
 - Unreleased (2027-01-01): JARVIS Connect now requires an owner-confirmed live test for each recipient and voids it when the recipient or provider settings change, reserves paid spending atomically, never repeats a send with an unclear result, and cleans titles and bodies before storage, logs, results, or sending. Mocked providers only; no real message was sent.
 
+- Unreleased (2027-01-02): a spending reservation now needs an approval for exactly the same action: type, recipient, platform, amount, shared data, details, category, project, and purpose. Using the approval and reserving the money happen together or not at all, so a refused attempt leaves the approval usable for the right action. Approvals show what the money is for. A signed policy without the record of the newest signed revision is refused until the owner resets it.
+
+- Unreleased (2027-01-01): Scrooge owner control. Approvals, spending limits, financial recovery, and policy changes need an owner passphrase that is set in a terminal. Spending adds up per day, month, category, and project, with atomic reservations. Freezes last until the owner ends them, also after restoring a backup. Policies need the owner's signature. Approvals show the complete action. The 30-day simulation no longer writes into real records. Cleaning an image keeps palette colours, transparency, and orientation. Outreach approvals show the whole message. Everything stays local and simulated.
+
+- Unreleased (2027-01-01): an expired approval can no longer reserve money, moving the clock forward while JARVIS runs does not start a new limit period, approval details are removed 30 days after they expire, and on macOS and Linux only your user can read the database and its backups.
+
 - Unreleased (2026-12-28): manually staged cross-assistant evidence candidates, separate owner review, exact per-scope deduplication with origin labels, explicit revocation and stale-index blocking through the existing local knowledge index. No provider memory APIs, automatic conversation imports, cloud transfer or model training. See docs/CollectiveMemory.md.
 
 - Unreleased (2026-12-28): deterministic reference route plans, opt-in global revision notice publishing to a local desktop-sync folder, protected assistant fast-path guards and offline non-clinical wellness/health preparation cards via CLI and loopback HUD. No cloud account, external dispatcher, medical record or live financial integration added. See docs/ReferenceRouting.md.

@@ -38,6 +38,13 @@ from .brain import Brain
 from .memory import Memory
 
 
+# Names that requests once used to claim the owner's permission. They are refused, so that no caller relies on them.
+SELF_DECLARED_OWNER = frozenset({
+    "owner_authorized", "owner_approved", "owner_authenticated", "owner_authorized_level5",
+    "owner_approved_monetization", "caller", "actor",
+})
+
+
 class App:
     def __init__(self, cfg, use_voice=True, start_watchdog=None):
         from .webui import EventBus
@@ -213,7 +220,8 @@ class App:
                     if self._sensitive_pending:
                         self._sensitive_pending = None
                         count += 1
-                return count
+                from . import scrooge_approvals
+                return count + scrooge_approvals.revoke_all_pending(self.memory)
 
             self._sentinel_shield = sentinel_shield.SentinelShield(
                 vault=self._identity_vault,
@@ -414,14 +422,114 @@ class App:
         if not data:
             enabled=bool((self.cfg.get("domain_permissions") or {}).get("finance")) and not self.cfg.get("lockdown")
             if not enabled:return {"enabled":False}
-            return {"enabled":True,"cashflow":scrooge.cashflow_summary(self.memory,self.cfg),"orders":scrooge.list_orders(self.memory,self.cfg),"bills":scrooge.upcoming_bills(self.memory,self.cfg),"goals":scrooge.list_goals(self.memory,self.cfg),"portfolios":scrooge.list_portfolios(self.memory,self.cfg)}
-        actions={name:getattr(scrooge,name) for name in ("record_ledger_entry","list_ledger_entries","delete_ledger_entry","cashflow_summary","export_ledger_csv","import_budget_csv","create_order","update_order_status","list_orders","create_goal","contribute_goal","list_goals","add_bill","mark_bill_paid","list_bills","upcoming_bills","create_portfolio","simulate_trade","portfolio_summary","portfolio_analytics","list_portfolios","add_trade_journal","list_trade_journal","upsert_watchlist","remove_watchlist","list_watchlist","backtest_sma_csv")}
-        domains.check_domain_access(self.cfg,"finance",write=False)
+            dash=scrooge.dashboard_state(self.memory,self.cfg)
+            return {"enabled":True,"cashflow":dash["cashflow"],"orders":dash["orders"],"bills":dash["bills"],"goals":dash["goals"],"portfolios":dash["portfolios_simulated"],"dashboard":dash}
+        actions={name:getattr(scrooge,name) for name in ("record_ledger_entry","list_ledger_entries","delete_ledger_entry","cashflow_summary","export_ledger_csv","import_budget_csv","create_order","update_order_status","list_orders","create_goal","contribute_goal","list_goals","add_bill","mark_bill_paid","list_bills","upcoming_bills","create_portfolio","simulate_trade","portfolio_summary","portfolio_analytics","list_portfolios","add_trade_journal","list_trade_journal","upsert_watchlist","remove_watchlist","list_watchlist","backtest_sma_csv","dashboard_state","activate_scrooge_lockdown","execute_supervised_workflow")}
+        from . import (
+            scrooge_accounting,
+            scrooge_allocation,
+            scrooge_approvals,
+            scrooge_assets,
+            scrooge_audit,
+            scrooge_business,
+            scrooge_capital,
+            scrooge_circuit_breaker,
+            scrooge_compliance,
+            scrooge_contracts,
+            scrooge_creative,
+            scrooge_demand,
+            scrooge_freelance,
+            scrooge_intel_verify,
+            scrooge_lab,
+            scrooge_market_intel,
+            scrooge_markets,
+            scrooge_microbusiness,
+            scrooge_payment_guard,
+            scrooge_performance,
+            scrooge_products,
+            scrooge_readiness,
+            scrooge_reconciliation,
+            scrooge_recovery,
+            scrooge_recurring,
+            scrooge_risk,
+            scrooge_savings,
+            scrooge_scout,
+            scrooge_sentinel_guard,
+            scrooge_sim30,
+            scrooge_skill_market,
+            scrooge_tax,
+            scrooge_time,
+            scrooge_treasury,
+        )
         action=data.get("action")
         args=data.get("args") or {}
         if not isinstance(args,dict):raise ValueError("Arguments must be an object.")
+        claimed=sorted(SELF_DECLARED_OWNER&set(args))
+        if claimed:
+            raise PermissionError(f"A request cannot state that it comes from the owner ({', '.join(claimed)}). Use the owner passphrase.")
+        if action=="set_mode":
+            domains.check_domain_access(self.cfg,"finance",write=False)
+            mode=scrooge_risk.set_mode(self.cfg,args.get("mode","offline"))
+            config.save(self.cfg)
+            return {"result":{"mode":mode}}
+        if action=="lockdown":
+            return {"result":scrooge.activate_scrooge_lockdown(self.memory,self.cfg)}
+        if action=="financial_kill_switch":
+            return {"result":scrooge_circuit_breaker.trigger_freeze_or_kill(self.memory,self.cfg,state="CRITICAL_LOCKDOWN",reason=str(args.get("reason","Owner financial kill switch")),kill_switch=True)}
+        domains.check_domain_access(self.cfg,"finance",write=False)
         if action=="upcoming_bills" and "today" in args:raise ValueError("Use current date.")
         if action=="calculate_position_size":return scrooge.calculate_position_size(**args)
+        ext_actions={
+            "record_accounting": lambda m, c, **kw: scrooge_accounting.record_entry(m, c, **kw),
+            "accounting_summary": lambda m, c, **kw: scrooge_accounting.accounting_summary(m, c),
+            "export_accounting_csv": lambda m, c, **kw: scrooge_accounting.export_accounting_csv(m, c),
+            "estimate_tax_reserve": lambda m, c, **kw: scrooge_tax.estimate_tax_reserve(m, c, **kw),
+            "list_tax_obligations": lambda m, c, **kw: scrooge_tax.list_tax_obligations(m, c),
+            "set_spending_limit": lambda m, c, **kw: scrooge_business.set_spending_limit(m, c, **kw),
+            "break_even_analysis": lambda m, c, **kw: scrooge_business.break_even_analysis(**kw),
+            "create_project": lambda m, c, **kw: scrooge_business.create_project(m, c, **kw),
+            "check_market_eligibility": lambda m, c, **kw: scrooge_markets.check_market_eligibility(m, c, **kw),
+            "ingest_opportunity": lambda m, c, **kw: scrooge_freelance.ingest_opportunity(m, c, **kw),
+            "prepare_product_draft": lambda m, c, **kw: scrooge_products.prepare_product_draft(m, c, **kw),
+            "create_staged_thumbnail": lambda m, c, **kw: scrooge_creative.create_staged_thumbnail(m, c, **kw),
+            "request_approval": lambda m, c, **kw: scrooge_approvals.request_approval(m, c, **kw),
+            "decide_approval": lambda m, c, **kw: scrooge_approvals.decide_approval(m, c, **kw),
+            "create_checkpoint": lambda m, c, **kw: scrooge_audit.create_checkpoint(m, **kw),
+            "rollback_checkpoint": lambda m, c, **kw: scrooge_audit.rollback_checkpoint(m, **kw),
+            "treasury_waterfall": lambda m, c, **kw: scrooge_treasury.compute_waterfall(**kw),
+            "record_owner_contribution": lambda m, c, **kw: scrooge_treasury.record_owner_contribution(m, c, **kw),
+            "record_owner_withdrawal": lambda m, c, **kw: scrooge_treasury.record_owner_withdrawal(m, c, **kw),
+            "evaluate_equity_thresholds": lambda m, c, **kw: scrooge_circuit_breaker.evaluate_equity_thresholds(m, c, **kw),
+            "verify_financial_claim": lambda m, c, **kw: scrooge_intel_verify.verify_financial_claim(m, **kw),
+            "reconcile_statement": lambda m, c, **kw: scrooge_reconciliation.reconcile_statement(m, c, **kw),
+            "recover_from_freeze": lambda m, c, **kw: scrooge_recovery.recover_from_freeze(m, c, **kw),
+            "run_stress_simulation": lambda m, c, **kw: scrooge_market_intel.run_stress_simulation(**kw),
+            "record_scout_opportunity": lambda m, c, **kw: scrooge_scout.record_scout_opportunity(m, c, **kw),
+            "analyze_savings": lambda m, c, **kw: scrooge_savings.analyze_savings(m, c, **kw),
+            "create_recurring_stream": lambda m, c, **kw: scrooge_recurring.create_recurring_stream(m, c, **kw),
+            "record_time_and_cost": lambda m, c, **kw: scrooge_time.record_time_and_cost(m, c, **kw),
+            "review_contract": lambda m, c, **kw: scrooge_contracts.review_contract(m, c, **kw),
+            "simulate_business_idea": lambda m, c, **kw: scrooge_lab.simulate_business_idea(c, **kw),
+            "list_skill_services": lambda m, c, **kw: scrooge_skill_market.list_skill_services(c),
+            "performance_report": lambda m, c, **kw: scrooge_performance.performance_report(m, c, **kw),
+            "recommend_surplus_allocation": lambda m, c, **kw: scrooge_allocation.recommend_surplus_allocation(c, **kw),
+            "create_invoice": lambda m, c, **kw: scrooge_payment_guard.create_invoice(m, c, **kw),
+            "assess_readiness": lambda m, c, **kw: scrooge_readiness.assess_readiness(m, c, **kw),
+            "run_30_day_simulation": lambda m, c, **kw: scrooge_sim30.run_30_day_simulation(m, c),
+            "start_microbiz_job": lambda m, c, **kw: scrooge_microbusiness.start_microbiz_job(m, c, **kw),
+            "run_zero_cost_experiment": lambda m, c, **kw: scrooge_microbusiness.run_zero_cost_experiment(m, c, **kw),
+            "evaluate_stopping_rule": lambda m, c, **kw: scrooge_microbusiness.evaluate_stopping_rule(**kw),
+            "register_licensed_asset": lambda m, c, **kw: scrooge_assets.register_licensed_asset(m, c, **kw),
+            "evaluate_micro_software": lambda m, c, **kw: scrooge_assets.evaluate_micro_software(m, c, **kw),
+            "prepare_outreach_draft": lambda m, c, **kw: scrooge_demand.prepare_outreach_or_retention_draft(m, c, **kw),
+            "sentinel_check_deliverable": lambda m, c, **kw: scrooge_sentinel_guard.inspect_and_sanitize_deliverable(c, **kw),
+            "update_treasury_policy": lambda m, c, **kw: scrooge_treasury.update_treasury_policy(**kw),
+            "reset_treasury_policy": lambda m, c, **kw: scrooge_treasury.reset_treasury_policy(**kw),
+            "update_compliance_policy": lambda m, c, **kw: scrooge_compliance.update_compliance_policy(**kw),
+            "reset_compliance_policy": lambda m, c, **kw: scrooge_compliance.reset_compliance_policy(**kw),
+        }
+        if action in ext_actions:
+            return {"result":ext_actions[action](self.memory,self.cfg,**args)}
         if action not in actions:raise ValueError("Unknown local finance action.")
         return {"result":actions[action](self.memory,self.cfg,**args)}
 
@@ -2582,7 +2690,7 @@ def owner_command(command):
         return 1
     try:
         if command == "owner-setup":
-            print("This passphrase protects incident recovery and other owner-only actions. JARVIS cannot look it up.")
+            print("This passphrase protects incident and financial recovery, spending, and other owner-only actions. JARVIS cannot look it up.")
             key = owner_auth.enroll(_new_passphrase())
             print("\nRecovery key, shown only once. Write it down and keep it away from this computer:\n\n  " + key + "\n")
             return 0
