@@ -1837,6 +1837,9 @@ class App:
                 return {"result": "Approval expired. Preview the action again."}
             result = pending["execute"]()
             return {"result": result}
+        # The question shows a moment before its turn ends. Let it end, so that the answer comes after the question.
+        if self._turn_lock.acquire(timeout=0.5):
+            self._turn_lock.release()
         result = self.brain.confirm_pending(yes, expected_id=expected_id)
         self.reply(result, speak=True)
         if self.speaker:

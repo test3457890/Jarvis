@@ -203,6 +203,22 @@ def test_a_request_sent_right_after_a_reply_is_not_refused(isolated_app, monkeyp
     app.memory.db.close()
 
 
+def test_a_quick_answer_comes_after_its_question(isolated_app, monkeypatch):
+    monkeypatch.setattr(App, '_watchdog', lambda _: None)
+    app, shown = App(isolated_app[0], use_voice=False), []
+    monkeypatch.setattr(app, 'reply', lambda text, **_: shown.append(text))
+    monkeypatch.setattr(app.brain, 'confirm_pending', lambda *_, **__: 'Cancelled.')
+    app._turn_lock.acquire()
+
+    def finish():
+        app.reply('May I?')
+        app._turn_lock.release()
+    threading.Timer(0.1, finish).start()
+    app.confirm(False, 'id')
+    assert shown == ['May I?', 'Cancelled.'] and not app._turn_lock.locked()
+    app.memory.db.close()
+
+
 def test_busy_submission_preserves_request_and_browser_needs_confirmation(isolated_app, monkeypatch):
     cfg, _, ctx, _ = isolated_app
     monkeypatch.setattr(App,'_watchdog',lambda _:None)
