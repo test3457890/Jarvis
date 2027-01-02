@@ -3,6 +3,7 @@ local SQLite file. Sensitive data (card numbers, SSNs, passwords) is redacted
 before anything is saved."""
 import json
 import math
+import os
 import re
 import sqlite3
 import threading
@@ -51,8 +52,11 @@ class Memory:
         self.embed = embed
         self._lock = threading.Lock()
         self.db = sqlite3.connect(DB_PATH, check_same_thread=False)
+        if os.name != "nt":  # Keep other users of this computer out. SQLite gives its side files the same mode.
+            os.chmod(DB_PATH, 0o600)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
+        self.db.execute("PRAGMA secure_delete=ON")  # Deleted text is overwritten, not only unlinked.
         self.db.executescript(
             """
             CREATE TABLE IF NOT EXISTS messages (

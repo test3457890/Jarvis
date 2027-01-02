@@ -30,7 +30,7 @@ Public repository metadata was inspected for Huw Prosser's Fury and ArUco projec
 
 1. Download the source ZIP for `feature/jarvis-spatial-intelligence` from GitHub or check out that branch in a separate working directory. Do not overwrite a Command Center development checkout.
 2. Follow `README.md` and run `install.ps1` in PowerShell for the existing Jarvis setup; preserve your existing user data and model settings.
-3. Start Jarvis normally, open `http://127.0.0.1:8765/command-center`, and choose **Intelligence Canvas** in the top bar. Send a normal assistant message to add a response card. Use the card controls to move/remove it, **Export JSON** to download a copy, or **Clear canvas** to remove local cards.
+3. Start Jarvis normally, select **Command Center 2.0**, and choose **Intelligence Canvas** in the top bar. Send a normal assistant message to add a response card. Use the card controls to move/remove it, **Export JSON** to download a copy, or **Clear canvas** to remove local cards.
 4. Cards stay in memory unless you select a one-day or seven-day retention period. That choice stores the cards in this browser profile and may include your assistant replies. Use **This session only** to delete saved cards; export manually if needed. Avoid storing confidential content.
 
 ## Feature completion matrix

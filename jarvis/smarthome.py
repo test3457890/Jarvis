@@ -123,7 +123,7 @@ def get_device(mem, device_id: str) -> dict:
         "id": row[0], "name": row[1], "kind": row[2], "endpoint": row[3], "zone": row[4],
         "owner_authorized": bool(row[5]), "recording_enabled": bool(row[6]),
         "status": row[7], "last_event": row[8], "created_at": row[9],
-        "has_credential": bool(secure.get_secret(f"smarthome_{row[0]}")),
+        "has_credential": secure.has_secret(f"smarthome_{row[0]}"),
     }
 
 
@@ -138,7 +138,7 @@ def list_devices(mem) -> list[dict]:
             "id": r[0], "name": r[1], "kind": r[2], "endpoint": r[3], "zone": r[4],
             "owner_authorized": bool(r[5]), "recording_enabled": bool(r[6]),
             "status": r[7], "last_event": r[8], "created_at": r[9],
-            "has_credential": bool(secure.get_secret(f"smarthome_{r[0]}")),
+            "has_credential": secure.has_secret(f"smarthome_{r[0]}"),
         }
         for r in rows
     ]

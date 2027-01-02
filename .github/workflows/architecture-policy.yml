@@ -21,7 +21,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "22"
-      - run: python3 -m pip install "pytest>=8,<10" "Pillow>=10.4" "pypdf>=5,<7" "python-docx>=1.1,<2" "numpy>=1.26" "playwright>=1.40" "psutil>=5.9" "pyttsx3>=2.90"
+      - run: python3 -m pip install "pytest>=8,<10" "Pillow>=10.4" "pypdf>=5,<7" "python-docx>=1.1,<2" "numpy>=1.26" "playwright>=1.40" "psutil>=5.9" "pyttsx3>=2.90" "cryptography>=42,<51"
       - run: python3 -m playwright install --with-deps chromium
       - name: Gate 1 watchdog shell syntax
         run: bash -n scripts/install_watchdog_macos.sh && bash -n scripts/install_watchdog_linux.sh
