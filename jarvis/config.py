@@ -328,6 +328,18 @@ def load() -> dict:
     return cfg
 
 
+def saved_lockdown() -> bool:
+    """Read Lockdown from disk, because another JARVIS process may have turned it on. An unreadable file counts as on."""
+    for attempt in range(3):
+        try:
+            return bool(json.loads(CONFIG_PATH.read_text(encoding="utf-8")).get("lockdown"))
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError, AttributeError):
+            time.sleep(0.02)
+    return True
+
+
 def save(cfg: dict) -> None:
     APP_DIR.mkdir(parents=True, exist_ok=True)
     data = {k: v for k, v in cfg.items() if k != "personality"}

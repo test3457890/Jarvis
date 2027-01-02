@@ -59,6 +59,7 @@ def test_http_uia_approval_is_bound_to_exact_action_and_expires(monkeypatch):
     app._sensitive_lock = threading.Lock()
     app._turn_lock = threading.Lock()
     app._sensitive_pending = None
+    app._incident_active = lambda: False
     events = []
     app.emit = lambda kind, data: events.append((kind, data))
     app.brain = SimpleNamespace(confirm_pending=lambda yes, expected_id: "No matching approval.")
