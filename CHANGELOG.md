@@ -2,7 +2,7 @@
 
 ## 2.0.0-rc2 (Development prerelease)
 
-- Unreleased (2027-01-02): a spending reservation now needs an approval for exactly the same action: type, recipient, platform, amount, shared data, details, category, project, and purpose. Using the approval and reserving the money happen together or not at all, so a refused attempt leaves the approval usable for the right action. Approvals show what the money is for. A signed policy without the record of the newest signed revision is refused until the owner resets it.
+- Unreleased (2027-01-02): a spending reservation now needs an approval for exactly the same action: type, recipient, platform, amount, shared data, details, category, project, and purpose. Using the approval and reserving the money happen together or not at all, so a refused attempt leaves the approval usable for the right action. Approvals show what the money is for. A signed policy without the record of the newest signed revision is refused until the owner resets it. Asking for an approval and withdrawing all approvals now take turns, so a request that was being prepared when a Lockdown or freeze began is never stored. The Lockdown button also withdraws open approvals.
 
 - Unreleased (2027-01-01): Scrooge owner control. Approvals, spending limits, financial recovery, and policy changes need an owner passphrase that is set in a terminal. Spending adds up per day, month, category, and project, with atomic reservations. Freezes last until the owner ends them, also after restoring a backup. Policies need the owner's signature. Approvals show the complete action. The 30-day simulation no longer writes into real records. Everything stays local and simulated.
 

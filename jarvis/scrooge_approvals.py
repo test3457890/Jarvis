@@ -23,7 +23,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Iterator
 
-from . import arbiter_bridge, domains, owner_auth, secure
+from . import arbiter_bridge, config, domains, owner_auth, secure
 
 
 class MismatchError(PermissionError):
@@ -74,6 +74,11 @@ def init_db(mem) -> None:
                 approval_id TEXT PRIMARY KEY,
                 action_json TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS scrooge_approval_revocations (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                count INTEGER NOT NULL
+            );
+            INSERT OR IGNORE INTO scrooge_approval_revocations (id, count) VALUES (1, 0);
             """
         )
         mem.db.commit()
@@ -164,6 +169,11 @@ def spending_terms(action_type: str, platform: str, amount: Decimal, terms: dict
     return {"category": category, "project_id": terms.get("project_id", "").strip(), "purpose": purpose}
 
 
+def _revocations(db) -> int:
+    """How often every open approval was revoked. Each Lockdown, freeze, and recovery adds one."""
+    return db.execute("SELECT count FROM scrooge_approval_revocations WHERE id=1").fetchone()[0]
+
+
 def request_approval(
     mem,
     cfg: dict[str, Any],
@@ -179,8 +189,15 @@ def request_approval(
     ttl_minutes: int = 30,
     blanket: bool = False,
 ) -> dict[str, Any]:
-    """Create a pending exact-action approval request."""
+    """Create a pending exact-action approval request.
+
+    Nothing is stored during a Lockdown or a freeze, or when one began after this call did, even if it is over by now.
+    """
     domains.check_domain_access(cfg, "finance", write=False)
+    init_db(mem)
+    with mem._lock:
+        started = _revocations(mem.db)
+    _require_usable(mem, cfg)
     if blanket:
         raise PermissionError("Blanket approvals are strictly prohibited by Scrooge security policy.")
     if action_type not in APPROVAL_ACTION_TYPES:
@@ -192,7 +209,6 @@ def request_approval(
     if payload is not None and not isinstance(payload, dict):
         raise ValueError("payload must be an object.")
     ttl = max(1, min(1440, int(ttl_minutes)))
-    init_db(mem)
     _forget_old_details(mem)
     now = _now_utc()
     expires = now + dt.timedelta(minutes=ttl)
@@ -223,7 +239,10 @@ def request_approval(
         sort_keys=True, ensure_ascii=True, allow_nan=False)
     if len(action_json) > MAX_ACTION_CHARS:
         raise ValueError("The action is too large to show in full. Split it into smaller actions.")
-    with mem._lock, mem.db:
+    with _transaction(mem):  # Revoking holds the same lock, so it comes either before these checks or after the insert.
+        _refuse_when_frozen(mem, cfg)
+        if _revocations(mem.db) != started:
+            raise PermissionError("Blocked: approvals were revoked while this request was being prepared. Ask again.")
         mem.db.execute(
             """INSERT INTO scrooge_approvals
                (id, action_type, recipient, platform, financial_amount, data_shared, risks,
@@ -335,11 +354,14 @@ def _transaction(mem) -> Iterator[None]:
 
 
 def _refuse_when_frozen(mem, cfg: dict[str, Any]) -> None:
-    """The same check as `_require_usable`, for code that already holds the database."""
+    """The same check as `_require_usable`, for code that already holds the database. It also checks the permission again."""
     from . import scrooge_circuit_breaker
     if _arbiter_killed(cfg):
         raise PermissionError("Blocked: Arbiter KILL switch is active.")
     scrooge_circuit_breaker.require_not_frozen_now(mem.db, cfg)
+    domains.check_domain_access(cfg, "finance", write=False)
+    if config.saved_lockdown():
+        raise PermissionError("Blocked: Lockdown is active.")
 
 
 def use_in_transaction(mem, cfg: dict[str, Any], approval_id: str, action_hash: str, now: dt.datetime) -> None:
@@ -410,11 +432,11 @@ def consume_approval(
 def revoke_all_pending(mem) -> int:
     """Revoke all pending/approved unused authorizations (used on Lockdown)."""
     init_db(mem)
-    with mem._lock, mem.db:
-        cur = mem.db.execute(
+    with _transaction(mem):
+        count = mem.db.execute(
             "UPDATE scrooge_approvals SET status='revoked' WHERE status IN ('pending','approved')"
-        )
-        count = cur.rowcount
+        ).rowcount
+        mem.db.execute("UPDATE scrooge_approval_revocations SET count=count+1 WHERE id=1")
     secure.audit("scrooge_approvals_revoked", {"count": count})
     return count
 
