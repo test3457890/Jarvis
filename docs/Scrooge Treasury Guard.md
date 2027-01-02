@@ -83,7 +83,7 @@ Denying an action and freezing never need it.
 5. Set the three review statements to `true`, and write your investigation notes.
 6. Enter the owner passphrase and click **Run local action**.
 
-All open approvals are withdrawn. Ask for new ones.
+All open approvals are withdrawn. Ask for new ones. No approval can be requested during a Lockdown or a freeze. A request that was still being prepared when one began is refused too, even if it is over by then.
 
 ### Policies
 

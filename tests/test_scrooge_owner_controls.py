@@ -313,6 +313,8 @@ def test_a_stop_that_arrives_after_the_first_checks_still_wins(fin, stop, monkey
     other, real = mem_mod.Memory(), approvals._transaction
 
     def late(mem):
+        if mem is other:  # The stop uses a transaction of its own.
+            return real(mem)
         if stop == "freeze":
             breaker.trigger_freeze_or_kill(other, fin.cfg, state="FINANCIAL_FREEZE", reason="test")
         elif stop == "freeze file":
@@ -460,8 +462,13 @@ def test_unusable_thresholds_are_refused(fin, bad):
 
 def test_freeze_blocks_approving_using_and_reserving(fin):
     limits(fin, daily="100", monthly="100", marketplace_fee="100")
+    request = approvals.request_approval(fin.mem, fin.cfg, **ACTION)
     freeze(fin)
-    request = approvals.request_approval(fin.mem, fin.cfg, action_type="pay_platform_fee", recipient="Shop", platform="shop")
+    assert approvals.get_approval(fin.mem, request["id"])["status"] == "revoked"
+    with pytest.raises(PermissionError, match="FINANCIAL_FREEZE"):
+        approvals.request_approval(fin.mem, fin.cfg, **ACTION)
+    fin.mem.db.execute("UPDATE scrooge_approvals SET status='pending'")  # Even then, the freeze must hold.
+    fin.mem.db.commit()
     with pytest.raises(PermissionError, match="FINANCIAL_FREEZE"):
         approvals.decide_approval(fin.mem, fin.cfg, request["id"], approve=True, owner_passphrase=fin.key,
                                   action_hash=request["action_hash"])
@@ -477,8 +484,9 @@ def test_freeze_blocks_approving_using_and_reserving(fin):
         scrooge_capital.reserve_funds_atomic(fin.mem, fin.cfg, purpose="t", amount_usd="1", available_deployable_usd="9")
     with pytest.raises(PermissionError, match="FINANCIAL_FREEZE"):
         scrooge_capital.evaluate_proposal_capital(fin.mem, fin.cfg, proposal_description="t", requested_amount_usd="1", settled_cash_usd="9")
-    assert approvals.decide_approval(fin.mem, fin.cfg, approvals.request_approval(
-        fin.mem, fin.cfg, action_type="pay_platform_fee", recipient="Shop", platform="shop")["id"], approve=False)["status"] == "denied"
+    fin.mem.db.execute("UPDATE scrooge_approvals SET status='pending'")
+    fin.mem.db.commit()
+    assert approvals.decide_approval(fin.mem, fin.cfg, request["id"], approve=False)["status"] == "denied"
 
 
 def test_only_the_owner_passphrase_ends_a_freeze(fin):

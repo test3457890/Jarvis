@@ -597,6 +597,9 @@ class App:
             if self.cfg["lockdown"] and self.brain.ctx.pending:
                 self.brain.ctx.pending = None
                 self.brain.ctx.on_pending(None)
+            if self.cfg["lockdown"]:
+                from . import scrooge_approvals
+                scrooge_approvals.revoke_all_pending(self.memory)
             secure.audit("lockdown_toggled", {"enabled": self.cfg["lockdown"]})
         elif what == "temporary_chat":
             self.cfg["temporary_chat"] = not self.cfg.get("temporary_chat", False)
